@@ -339,6 +339,44 @@ unless the model asks for more, ten at most) along with everything it started.
 The status line shows the limit while a command runs. The model itself may
 take as long as it needs, provided it is never silent for ten minutes.
 
+## Voice
+
+    private-ai voice                   # serve the agent to a voice front end on this machine
+    private-ai voice --port 8766 --provider fireworks --token-file /path/to/secret
+
+This is the agent for a program that holds the microphone and the
+loudspeaker. That program turns speech into text and text into speech;
+private_ai neither hears nor speaks. It is sent what you said and returns the
+reply as it is written, along with the model's reasoning, a short line for
+each thing it does ("Searching the web.") and any question for you. The
+protocol is described at the top of `voice.py`.
+
+* **This machine only, and one secret.** It listens on 127.0.0.1, and every
+  request needs the secret in the token file, which is made on first use
+  (`voice.token` beside the config file unless you name another). To let a
+  front end running as another user read it, give the file a group; a file
+  that everyone can read is refused.
+* **Fewer tools.** A voice conversation can remember and forget, search your
+  earlier conversations, search the web, read news and pages, and start and
+  read research. It cannot touch files, run commands or use the browser,
+  because an approval given by ear cannot show you what you are approving.
+* **Questions are asked aloud.** A search query or a research topic is read
+  to you before it is sent, and what you say next is the answer. Only a plain
+  yes or no counts, within five minutes. "Yes to all" covers later searches
+  in that conversation, where the question offers it. Wider approvals cannot
+  be given by voice. Anything else you say withdraws the question and is
+  taken as a new message.
+* **Research comes back by itself.** It runs in the background, and the
+  model is told when the report is ready: with your next message, whichever
+  conversation that is in, or at once if the front end asks.
+* **What you interrupt is remembered as you heard it.** The front end says
+  how much of a reply was played, and the rest is not kept, so the model does
+  not later assume you heard it.
+
+Voice conversations are saved with the others. Run it as a user of its own if
+the machine does other things that matter: it reads web pages while holding
+your memory.
+
 ## Approvals
 
 Reading a file, changing a file, running a command, and clicking or typing on

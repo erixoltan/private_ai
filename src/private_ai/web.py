@@ -137,10 +137,12 @@ class WebUI:
     def ask(self, question: str, choices: dict[str, str]) -> str:
         question_id = secrets.token_hex(4)
         answered = threading.Event()
-        self.turn.questions[question_id] = {"answered": answered, "answer": "n", "question": question}
+        self.turn.questions[question_id] = {
+            "answered": answered, "answer": "n", "question": question, "choices": choices, "asked": time.monotonic(),
+        }
         before = self.doing
         self.status("waiting for your answer")
-        self.turn.emit(type="ask", id=question_id, question=question, choices=choices)
+        self.turn.emit(type="ask", id=question_id, question=question, choices=choices, **self.ask_extra(question, choices))
         # It waits for as long as the user is away. Only stopping the turn answers for them, with no.
         while not answered.wait(0.25):
             if self.turn.abandoned():
@@ -149,6 +151,11 @@ class WebUI:
         self.turn.emit(type="answered", id=question_id, answer=answer)
         self.status(before)
         return answer
+
+
+    def ask_extra(self, question: str, choices: dict[str, str]) -> dict:
+        """More to send with a question, for an interface that needs it."""
+        return {}
 
 
 def _display(messages: list[dict], summary_upto: int = 0) -> list[dict]:
@@ -176,6 +183,8 @@ def _display(messages: list[dict], summary_upto: int = 0) -> list[dict]:
 
 class App:
     """Everything the page can ask for. Independent of HTTP."""
+
+    ui_class = WebUI
 
     def __init__(
         self,
@@ -543,7 +552,7 @@ class App:
             if agent is None or agent.provider.name != provider.name:
                 # A new provider starts with no session approvals: what was approved
                 # for a local model was not approved for sending to a cloud.
-                agent = Agent(provider, model, self.store, None, conversation, coding, self.trust, *chosen)
+                agent = self.new_agent(provider, model, conversation, coding, *chosen)
                 if conversation_id in self.free:
                     self.free.discard(conversation_id)
                     agent.toolbox.policy.set_free_run(True)
@@ -551,14 +560,21 @@ class App:
                 agent.conversation, agent.model = conversation, model
             conversation_id = agent.conversation["id"]
             turn = Turn(text, len(agent.conversation["messages"]), self.detached_timeout)
-            agent.ui = agent.toolbox.ui = WebUI(turn)
+            agent.ui = agent.toolbox.ui = self.ui_class(turn)
             agent.toolbox.stopped = turn.abandoned
             agent.toolbox.research_in_background = lambda topic: self.research_start(topic, provider.name, model)
+            self.prepare(agent, turn)
             self.agents[conversation_id] = agent
             self.turns[conversation_id] = turn
 
         threading.Thread(target=self._run, args=(agent, turn, text), daemon=True).start()
         return conversation_id
+
+    def new_agent(self, provider: Provider, model: str, conversation: dict | None, coding: bool, *chosen) -> Agent:
+        return Agent(provider, model, self.store, None, conversation, coding, self.trust, *chosen)
+
+    def prepare(self, agent: Agent, turn: Turn) -> None:
+        """Called with the lock held, just before a turn starts to run."""
 
     def _run(self, agent: Agent, turn: Turn, text: str) -> None:
         try:

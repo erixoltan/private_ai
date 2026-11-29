@@ -134,6 +134,17 @@ def main(argv: list[str] | None = None) -> int:
         metavar="SECONDS",
         help="stop a reply left running this long with no browser tab watching it (default: 0, no limit)",
     )
+    p_voice = sub.add_parser(
+        "voice", help="serve the agent to a voice front end on this machine: words in, the reply out as events"
+    )
+    p_voice.add_argument("--port", type=int, default=8766, help="port on 127.0.0.1 (default: 8766)")
+    p_voice.add_argument("--provider", help="provider to use (default: default_provider in config, else local ollama)")
+    p_voice.add_argument("--model", help="model to use (overrides config)")
+    p_voice.add_argument(
+        "--token-file",
+        metavar="PATH",
+        help="file holding the secret the front end must send; made if missing (default: voice.token beside the config file)",
+    )
     for p in (p_chat, p_code, p_web):
         p.add_argument(
             "--trust",
@@ -196,6 +207,14 @@ def main(argv: list[str] | None = None) -> int:
         from private_ai.web import run_web
 
         return run_web(providers, default_provider_name(), args.port, args.detached_timeout, trust)
+
+    if args.command == "voice":
+        from pathlib import Path
+
+        from private_ai.voice import run_voice
+
+        token_file = Path(args.token_file).expanduser() if args.token_file else None
+        return run_voice(providers, args.provider or default_provider_name(), args.model, args.port, token_file)
 
     if args.command == "approvals":
         policy = approvals.Policy(approvals.find_project(), local=True, trust=trust)

@@ -200,6 +200,21 @@ TOOLS = [
 ]
 
 # What there is when there is a browser to use (see browser.py).
+# What a voice conversation may use: memory and reading the web. Nothing that
+# touches files, runs anything or acts on a page, since an approval given by
+# ear cannot show what is being approved.
+VOICE_TOOLS = (
+    "remember",
+    "forget",
+    "search_conversations",
+    "web_search",
+    "read_news",
+    "fetch_page",
+    "search_saved_pages",
+    "start_research",
+    "find_research",
+)
+
 BROWSER_TOOLS = [
     _tool(
         "browser_open",
@@ -305,6 +320,15 @@ class ToolError(Exception):
     """A tool could not do what was asked; the message goes back to the model."""
 
 
+def report_text(job: dict) -> str:
+    """A finished research report as the model is shown it."""
+    day = time.strftime("%Y-%m-%d", time.localtime(job["created"]))
+    report = job["report"]
+    if len(report) > MAX_REPORT_CHARS:
+        report = report[:MAX_REPORT_CHARS] + "\n[cut short; the whole report is saved locally]"
+    return f"Research report on: {job['topic']}\nResearched on {day} from the web.\n{UNTRUSTED}\n\n{report}"
+
+
 class Toolbox:
     def __init__(
         self,
@@ -315,12 +339,17 @@ class Toolbox:
         trust: str = "ask",
         project: Path | None = None,
         folders: tuple[Path, ...] = (),
+        voice: bool = False,
     ):
         self.store = store
         self.ui = ui
         self.provider = provider
         self.conversation_id: str | None = None
-        self.tools = TOOLS + (BROWSER_TOOLS if browser_module.shared() else []) + (CODE_TOOLS if coding else [])
+        self.voice = voice
+        if voice:
+            self.tools = [t for t in TOOLS if t["function"]["name"] in VOICE_TOOLS]
+        else:
+            self.tools = TOOLS + (BROWSER_TOOLS if browser_module.shared() else []) + (CODE_TOOLS if coding else [])
         self.project = project or find_project()
         # Where relative paths start and commands run.
         self.cwd = self.project if coding else Path.cwd()
@@ -622,6 +651,12 @@ class Toolbox:
         if self.research_in_background:
             self.research_in_background(topic)
             self.ui.notice(f"research started: {topic}")
+            if self.voice:
+                return (
+                    "Research has started and will take several minutes. Tell the user in one short sentence that "
+                    "it is running and that you will tell them what it found when it is back. They can keep "
+                    "talking meanwhile. Do not answer the question yourself now."
+                )
             return (
                 "Research has started and will take several minutes. Tell the user it is running in the "
                 "background and that the report will appear under Research. Do not answer the question yourself now."
@@ -635,11 +670,7 @@ class Toolbox:
         return self._report_text(job)
 
     def _report_text(self, job: dict) -> str:
-        day = time.strftime("%Y-%m-%d", time.localtime(job["created"]))
-        report = job["report"]
-        if len(report) > MAX_REPORT_CHARS:
-            report = report[:MAX_REPORT_CHARS] + "\n[cut short; the whole report is saved locally]"
-        return f"Research report on: {job['topic']}\nResearched on {day} from the web.\n{UNTRUSTED}\n\n{report}"
+        return report_text(job)
 
     def _find_research(self, query: str) -> str:
         done = [j for j in self.store.list_research() if j["status"] == "done"]

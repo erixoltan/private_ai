@@ -153,6 +153,9 @@ def main(argv: list[str] | None = None) -> int:
             "in the project), all (everything, including any command). Default: trust in the config file.",
         )
     sub.add_parser("approvals", help="show the approval rules in force in the current project")
+    p_agenda = sub.add_parser("agenda", help="print your schedule: what is overdue, today and the days ahead")
+    p_agenda.add_argument("--days", type=int, default=7, help="how many days ahead to show (default: 7)")
+    p_agenda.add_argument("--done", metavar="N", help="instead, mark item N as done")
     sub.add_parser("providers", help="show configured providers and search services, and their data policies")
     p_research = sub.add_parser("research", help="research a topic on the web and save a report with sources")
     p_research.add_argument("topic", nargs="?", help="the question to research")
@@ -215,6 +218,23 @@ def main(argv: list[str] | None = None) -> int:
 
         token_file = Path(args.token_file).expanduser() if args.token_file else None
         return run_voice(providers, args.provider or default_provider_name(), args.model, args.port, token_file)
+
+    if args.command == "agenda":
+        from private_ai import schedule
+        from private_ai.store import Store
+
+        store = Store()
+        try:
+            if args.done:
+                item = store.schedule.done(args.done)
+                print(("Done: " if item.get("done") else "Done. Next: ") + schedule.line(item))
+            else:
+                store.schedule.items()  # a file that cannot be read is an error here, not a line of the agenda
+                print(schedule.agenda_text(store.schedule, days=max(args.days, 0)))
+        except schedule.ScheduleError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        return 0
 
     if args.command == "approvals":
         policy = approvals.Policy(approvals.find_project(), local=True, trust=trust)

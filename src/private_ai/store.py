@@ -5,6 +5,7 @@
         conversations/<id>.json          one file per conversation
         pages/<hash>.json                web pages the agent has read, with address and date
         research/<id>.json               research reports, with their notes and sources
+        schedule.json                    tasks and events (see schedule.py)
 
 Files are created readable only by the user.
 """
@@ -19,6 +20,8 @@ import re
 import secrets
 import time
 from pathlib import Path
+
+from private_ai.schedule import Schedule
 
 
 def data_dir() -> Path:
@@ -49,6 +52,7 @@ class Store:
         self.research = self.root / "research"
         self.research.mkdir(exist_ok=True, mode=0o700)
         self.memory_path = self.root / "memory.md"
+        self.schedule = Schedule(self.root / "schedule.json")
 
     # ---- conversations ----
 

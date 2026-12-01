@@ -10,7 +10,7 @@ import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
-from private_ai import research, search
+from private_ai import research, schedule, search
 from private_ai.agent import Agent, pick_model, ready
 from private_ai.approvals import chosen_folder
 from private_ai.client import ProviderError
@@ -31,6 +31,8 @@ HELP = """\
 /move new            ... or to a new conversation
 /memory              show what is remembered about you
 /forget TEXT         delete remembered facts containing TEXT
+/agenda [DAYS]       show your schedule: overdue, today and the days ahead
+/done N              mark item N of the schedule as done (/done N undo opens it again)
 /provider NAME [MODEL]   switch provider (keeps the conversation)
 /model NAME          switch model
 /search [NAME]       show the web search services, or switch to one
@@ -185,6 +187,27 @@ def _search_line() -> None:
     print(f"web search: {s.name}. You are asked before each query is sent to {s.destination}.")
 
 
+def _reminders(store: Store, ui: TerminalUI) -> None:
+    """Print the reminders that have come due. Printing one counts as having shown it."""
+    try:
+        for entry in store.schedule.due_reminders():
+            print(f"\a  ⏰ {schedule.line(entry)}")
+            store.schedule.acknowledge(entry["item"]["id"], entry["at"])
+    except (schedule.ScheduleError, OSError) as e:
+        print(ui._dim(f"  [schedule: {e}]"))
+
+
+def _opening_agenda(store: Store) -> None:
+    """On starting: what is overdue and what today holds, if anything."""
+    try:
+        found = store.schedule.agenda(days=0)
+    except schedule.ScheduleError as e:
+        print(f"schedule: {e}\n")
+        return
+    if found["overdue"] or found["today"]:
+        print(schedule.agenda_text(store.schedule, days=0).replace("To do, with no date:", "To do some time:") + "\n")
+
+
 def _label(conversation: dict) -> str:
     return f"{conversation.get('emoji', '')} {conversation['title']}".strip()
 
@@ -243,11 +266,13 @@ def run_chat(
 
     _banner(agent)
     print("Type /help for commands.\n")
+    _opening_agenda(store)
     if conversation:
         _show_history(conversation, ui)
 
     listed: list[dict] = []
     while True:
+        _reminders(store, ui)
         try:
             line = input("you> ").strip()
         except EOFError:
@@ -314,6 +339,13 @@ def run_chat(
                     facts = store.memory()
                     print("\n".join(f"- {f}" for f in facts) or "Nothing remembered yet.")
                     print(ui._dim(f"(stored in {store.memory_path})"))
+                elif command == "/agenda":
+                    print(schedule.agenda_text(store.schedule, days=int(arg) if arg else schedule.AGENDA_DAYS))
+                    print(ui._dim(f"(stored in {store.schedule.path})"))
+                elif command == "/done":
+                    number, _, undo = arg.partition(" ")
+                    item = store.schedule.done(number, undo.strip() == "undo")
+                    print(("Open again: " if undo.strip() == "undo" else "Done: " if item.get("done") else "Done. Next: ") + schedule.line(item))
                 elif command == "/forget":
                     removed = store.forget(arg)
                     print("\n".join(f"forgot: {f}" for f in removed) or "Nothing matched.")

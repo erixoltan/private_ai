@@ -26,6 +26,7 @@ Requires Python 3.11 or later. There are no other dependencies.
     private-ai chat --provider fireworks
     private-ai chat --resume   # continue the latest conversation
     private-ai web             # the same agent in a web page, on this machine only
+    private-ai agenda          # your schedule: what is overdue, today and the days ahead
 
 API keys and settings go in `~/.config/private_ai/config.toml`:
 
@@ -37,8 +38,9 @@ API keys and settings go in `~/.config/private_ai/config.toml`:
     [providers.bedrock]
     region = "us-east-2"                # the Region the Bedrock key was created in
 
-Conversations, the agent's memory of your preferences, pages it has read and
-research reports are plain files in `~/.local/share/private_ai/`. Delete or edit them whenever you like.
+Conversations, the agent's memory of your preferences, your schedule, pages it
+has read and research reports are plain files in `~/.local/share/private_ai/`.
+Delete or edit them whenever you like.
 
 `private-ai web` prints a link containing a one-time secret. The page is served
 only on 127.0.0.1, only to a browser that opened that link, and only until you
@@ -76,6 +78,64 @@ whole thing. Nothing is removed from the saved conversation.
 If you ask something in the wrong conversation, move it: in the web page use
 the arrows button on your question, in the terminal `/move N` (or `/move new`).
 The question and its answer go to the end of the conversation you choose.
+
+## Schedule
+
+The assistant keeps your schedule: tasks and events. Tell it in any
+conversation, in the terminal, the web page, a coding task or by voice:
+
+    you> Dentist on Thursday at 2 for an hour, and I must renew my passport by the 15th.
+    you> Remind me at 5 to call Bob.
+    you> What have I got this week?
+    you> I've sent off the passport form. Move the dentist to Friday at 10.
+
+* **A task** is something to do. It stays open, and becomes overdue, until it
+  is marked done. It need not have a date.
+* **An event** happens at a time and passes by itself.
+* Either can repeat: daily, on weekdays, weekly, monthly or yearly. Marking a
+  repeating task done moves it to its next date.
+
+The assistant changes the schedule without asking, as it does its memory, and
+each change is shown as it is made, with the weekday and date so that a
+mistake is noticed. Every item has a number, such as #12.
+
+**What the assistant sees.** Every conversation is given the current time and
+what is open: overdue tasks, today, the next seven days, and tasks with no
+date. So it can answer "am I free on Thursday?" without looking anything up,
+and it says at the start of a conversation if something is overdue or about to
+begin. For other dates, or for what was done, it looks in the schedule itself.
+This goes to the model in use, so with a cloud provider your schedule is sent
+to that provider with each message. The research agent never sees it.
+
+**Reminders.** A reminder is due 15 minutes before something with a time, and
+on the day for something with only a date, unless you say otherwise ("remind
+me a day before", "no reminder").
+
+* In the terminal, due reminders are printed above the next `you>` prompt.
+  One that comes due while the prompt is waiting is shown when you next press
+  Enter. On starting, `chat` and `code` print what is overdue and what today
+  holds.
+* In the web page, a reminder appears at the top of the side panel and is
+  counted in the tab's title, until you press OK, or Done for a task. With
+  "Show reminders as desktop notifications", under Schedule, the browser also
+  raises a notification, for as long as the page is open in some tab.
+* By voice, the assistant knows what is due and says so when you next speak.
+  It does not speak up by itself.
+* Nothing reminds you while no part of private_ai is running.
+
+    private-ai agenda                  # overdue, today, the next 7 days, and tasks with no date
+    private-ai agenda --days 30
+    private-ai agenda --done 12        # mark item 12 as done
+    /agenda [DAYS]                     # the same, in the terminal chat
+    /done 12                           # and /done 12 undo to open it again
+
+In the web page, "Schedule" in the side panel shows the same list, with a box
+to tick a task done and a cross to delete an item.
+
+The schedule is one file, `~/.local/share/private_ai/schedule.json`, with
+dates written as `2026-12-03` or `2026-12-03T14:00` in your local time. You
+can edit it by hand; if it cannot be read afterwards, the assistant says so
+and leaves it alone. Nothing is connected to an outside calendar or to email.
 
 ## The web
 
@@ -356,8 +416,8 @@ protocol is described at the top of `voice.py`.
   (`voice.token` beside the config file unless you name another). To let a
   front end running as another user read it, give the file a group; a file
   that everyone can read is refused.
-* **Fewer tools.** A voice conversation can remember and forget, search your
-  earlier conversations, search the web, read news and pages, and start and
+* **Fewer tools.** A voice conversation can remember and forget, keep your
+  schedule, search your earlier conversations, search the web, read news and pages, and start and
   read research. It cannot touch files, run commands or use the browser,
   because an approval given by ear cannot show you what you are approving.
 * **Questions are asked aloud.** A search query or a research topic is read

@@ -48,8 +48,10 @@ button.quiet { border-color: transparent; background: none; color: var(--muted);
 .items .date { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .items .date.running { color: var(--cloud); font-weight: 600; }
 .items .date.failed, .items .date.interrupted { color: var(--warn); }
-#waiting h2 { margin: 0 0 4px; font-size: 13px; color: var(--cloud); }
-#waiting-list { flex: none; min-height: 0; max-height: 30vh; }
+#waiting h2, #reminders h2 { margin: 0 0 4px; font-size: 13px; color: var(--cloud); }
+#waiting-list, #reminder-list { flex: none; min-height: 0; max-height: 30vh; }
+#reminder-list li { background: var(--bg); border-left-color: var(--cloud); padding-left: 6px; }
+#reminder-list button:not(.open) { flex: none; padding: 2px 8px; margin-right: 4px; font-size: 13px; }
 .items .delete { border: 0; background: none; color: var(--muted); padding: 4px 8px; }
 .items .delete:hover { color: var(--warn); }
 
@@ -139,6 +141,16 @@ dialog h2 { margin: 0; font-size: 17px; }
 #research-question { color: var(--muted); overflow-wrap: anywhere; }
 #research-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 #research-report { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+#schedule-sections { max-height: 60vh; overflow-y: auto; margin-bottom: 12px; }
+#schedule-sections h3 { margin: 10px 0 2px; font-size: 13px; color: var(--muted); }
+#schedule-sections h3.overdue { color: var(--warn); }
+#schedule-sections ul { list-style: none; margin: 0; padding: 0; }
+#schedule-sections li { display: flex; gap: 8px; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--line); }
+#schedule-sections .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#schedule-sections .when, #schedule-sections .notes { display: block; font-size: 13px; color: var(--muted); }
+#schedule-sections .delete { border: 0; background: none; color: var(--muted); padding: 0 6px; }
+#schedule-sections .delete:hover { color: var(--warn); }
+#schedule-sections .mark { flex: none; width: 1.2em; text-align: center; }
 #facts { list-style: none; margin: 0 0 12px; padding: 0; max-height: 50vh; overflow-y: auto; }
 #facts li { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-bottom: 1px solid var(--line); }
 #facts span { flex: 1; overflow-wrap: anywhere; }

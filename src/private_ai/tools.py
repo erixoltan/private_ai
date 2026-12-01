@@ -44,6 +44,11 @@ Browser rules (see browser.py for what the browser itself guarantees):
   level "all" lifts this.
 * The assistant never types into a password or card field. The user signs in.
 
+Schedule rules:
+* The schedule is the assistant's own record, like its memory: it is changed
+  without a question, and every change is shown as it happens. It is one file
+  on this machine, and nothing about it is sent anywhere but to the model.
+
 Research rules:
 * A research job is many searches without a question for each, so starting
   one always asks, stating the service and the most it will do.
@@ -67,7 +72,7 @@ from pathlib import Path
 from typing import Protocol
 
 from private_ai import browser as browser_module
-from private_ai import research, search, sensitive
+from private_ai import research, schedule, search, sensitive
 from private_ai.approvals import Policy, find_project
 from private_ai.client import ProviderError
 from private_ai.fetch import FetchError, read_page
@@ -185,6 +190,58 @@ TOOLS = [
         "Find research reports written earlier and saved on this computer, and read the best matches in full.",
         query="Keywords for the topic, or an empty string to list all reports.",
     ),
+    _tool(
+        "schedule_add",
+        "Add a task or an event to the user's schedule, which is kept on this computer. A task is something to "
+        "do: it stays open until marked done, and may have no date. An event happens at a time. For \"remind me "
+        "at 5 to call Bob\", add a task at that time with remind set to 0.",
+        optional=("when", "end", "repeat", "remind", "notes"),
+        title="A short name for it, as the user would say it.",
+        kind="task or event.",
+        when="The date as YYYY-MM-DD, or date and time as YYYY-MM-DD HH:MM (24-hour, the user's local time). "
+        "For a task: when it is due; leave out for no date.",
+        end="When it ends, in the same form, or just HH:MM on the same day. Leave out if not known.",
+        repeat="daily, weekdays, weekly, monthly or yearly. Leave out for something that happens once.",
+        remind="How long before it to remind the user, such as 30 minutes, 2 hours, 1 day, 0, or none. "
+        "Leave out for 15 minutes before a time, or on the day for a date.",
+        notes="Anything else worth keeping with it: a place, a phone number, what to bring.",
+    ),
+    _tool(
+        "schedule_list",
+        "Look at the user's schedule beyond what your instructions already show: other dates, everything open, "
+        "what was done, or items matching some words. Each item is shown with its number.",
+        optional=("start", "end", "text", "done"),
+        start="First day to show, as YYYY-MM-DD. Leave out both days to list everything open.",
+        end="Last day to show, as YYYY-MM-DD.",
+        text="Words the title or notes must contain.",
+        done="Set to yes to include what is done or past.",
+    ),
+    _tool(
+        "schedule_done",
+        "Mark a task or event in the schedule as done. A repeating one moves to its next date.",
+        optional=("undo",),
+        id="The item's number, as shown in the schedule.",
+        undo="Set to yes to open it again instead.",
+    ),
+    _tool(
+        "schedule_change",
+        "Change an item in the schedule: move it, rename it, or change its end, repeat, reminder or notes. Give "
+        "only what changes. To clear a date, end, repeat, reminder or notes, give none.",
+        optional=("title", "when", "end", "repeat", "remind", "notes"),
+        id="The item's number, as shown in the schedule.",
+        title="A new name.",
+        when="A new date, or date and time, as for schedule_add.",
+        end="A new end.",
+        repeat="daily, weekdays, weekly, monthly, yearly or none.",
+        remind="How long before it to remind the user, or none.",
+        notes="New notes, replacing the old.",
+    ),
+    _tool(
+        "schedule_remove",
+        "Delete an item from the schedule for good: one added by mistake, or cancelled. For something that was "
+        "done, use schedule_done.",
+        id="The item's number, as shown in the schedule.",
+    ),
     _tool("read_file", "Read a text file on the user's computer. The user is asked for permission.", path="File path."),
     _tool(
         "list_directory",
@@ -199,8 +256,7 @@ TOOLS = [
     ),
 ]
 
-# What there is when there is a browser to use (see browser.py).
-# What a voice conversation may use: memory and reading the web. Nothing that
+# What a voice conversation may use: memory, the schedule and reading the web. Nothing that
 # touches files, runs anything or acts on a page, since an approval given by
 # ear cannot show what is being approved.
 VOICE_TOOLS = (
@@ -213,8 +269,14 @@ VOICE_TOOLS = (
     "search_saved_pages",
     "start_research",
     "find_research",
+    "schedule_add",
+    "schedule_list",
+    "schedule_done",
+    "schedule_change",
+    "schedule_remove",
 )
 
+# What there is when there is a browser to use (see browser.py).
 BROWSER_TOOLS = [
     _tool(
         "browser_open",
@@ -417,6 +479,49 @@ class Toolbox:
         return "\n\n".join(
             f"[{h['date']}, conversation \"{h['conversation']}\", {h['role']}]\n{h['excerpt']}" for h in hits
         )
+
+    # ---- the schedule ----
+
+    def _schedule_add(
+        self, title: str, kind: str = "", when: str = "", end: str = "", repeat: str = "", remind: str = "", notes: str = ""
+    ) -> str:
+        item = self.store.schedule.add(title, kind, when, end, repeat, remind, notes)
+        shown = schedule.line(item)
+        self.ui.notice(f"added to the schedule: {shown}")
+        return f"Added: {shown}\nSay the weekday and date back to the user, so that a mistake is noticed."
+
+    def _schedule_list(self, start: str = "", end: str = "", text: str = "", done: str = "") -> str:
+        entries = self.store.schedule.find(start, end, text, done.strip().lower() in ("yes", "true", "1"))
+        self.ui.notice(f"looked at the schedule ({len(entries)} found)")
+        if not entries:
+            return "Nothing in the schedule matches."
+        lines = [schedule.line(e) for e in entries[: schedule.MAX_LISTED]]
+        if len(entries) > schedule.MAX_LISTED:
+            lines.append(f"[{len(entries) - schedule.MAX_LISTED} more not shown; narrow the dates or the words]")
+        return "\n".join(lines)
+
+    def _schedule_done(self, id: str, undo: str = "") -> str:
+        again = undo.strip().lower() in ("yes", "true", "1")
+        item = self.store.schedule.done(id, again)
+        shown = schedule.line(item)
+        if again:
+            self.ui.notice(f"opened again: {shown}")
+            return f"Open again: {shown}"
+        if not item.get("done"):
+            self.ui.notice(f"done; next time: {shown}")
+            return f"Marked done. It repeats, so it is now: {shown}"
+        self.ui.notice(f"done: {shown}")
+        return f"Marked done: {shown}"
+
+    def _schedule_change(self, id: str, **fields: str) -> str:
+        shown = schedule.line(self.store.schedule.change(id, **fields))
+        self.ui.notice(f"changed in the schedule: {shown}")
+        return f"Changed: {shown}"
+
+    def _schedule_remove(self, id: str) -> str:
+        shown = schedule.line(self.store.schedule.remove(id))
+        self.ui.notice(f"removed from the schedule: {shown}")
+        return f"Removed: {shown}"
 
     # ---- the web ----
 

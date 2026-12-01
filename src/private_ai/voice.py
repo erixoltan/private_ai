@@ -69,6 +69,7 @@ PROGRESS = {
     "search_saved_pages": "Looking through pages I have read.",
     "search_conversations": "Looking through earlier conversations.",
     "find_research": "Looking through research reports.",
+    "schedule_list": "Checking your schedule.",
 }
 
 _YES = ("yes", "yeah", "yep", "yup", "sure", "okay", "ok", "please do", "go ahead", "do it", "go for it", "confirm")

@@ -17,6 +17,7 @@ let follower = null; // AbortController for the event stream being read
 let lastBlock = null; // {type, node} of the block still receiving text
 let baseTitle = "private_ai";
 let waitingCount = 0; // conversations with a permission question open
+let reminderCount = 0; // reminders that have come due and not been dismissed
 let project = ""; // the folder a new coding task works in unless another is chosen
 let projects = []; // folders coding tasks have worked in before
 let codingNext = false; // whether the conversation about to be started is a coding task
@@ -191,6 +192,7 @@ async function follow(conversationId) {
     setRunning(false);
     refreshList();
     refreshResearch(); // the reply may have started some
+    refreshSchedule(); // or changed the schedule
   }
 }
 
@@ -237,7 +239,8 @@ function showIdentity(conversation) {
 }
 // The count of things waiting leads the tab's title, so it shows while another tab is in front.
 function drawTitle() {
-  document.title = (waitingCount ? `(${waitingCount}) ` : "") + baseTitle;
+  const count = waitingCount + reminderCount;
+  document.title = (count ? `(${count}) ` : "") + baseTitle;
 }
 function setCurrent(id) {
   current = id;
@@ -731,6 +734,103 @@ async function pollActivity() {
   setTimeout(pollActivity, 3000);
 }
 
+// ---- the schedule and its reminders ----
+// The schedule is changed by talking to the assistant; here it is shown, with
+// a tick for done. A reminder that has come due sits at the top of the side
+// panel until it is dismissed, and is counted in the tab's title.
+
+let scheduleTimer = null;
+let notified = new Set(); // reminders already raised as desktop notifications
+
+function drawSchedule(data) {
+  const reminders = $("reminder-list");
+  reminders.replaceChildren();
+  for (const r of data.reminders) {
+    const item = el("li");
+    const what = el("span", "open");
+    what.append(el("span", "title", r.title), el("span", "date running", r.when));
+    what.title = r.notes || r.title;
+    item.append(what);
+    if (r.kind === "task") {
+      const done = el("button", "", "Done");
+      done.type = "button";
+      done.onclick = () => scheduleAct("done", { id: r.id });
+      item.append(done);
+    }
+    const seen = el("button", "", "OK");
+    seen.type = "button";
+    seen.title = "Dismiss this reminder";
+    seen.onclick = () => scheduleAct("seen", { id: r.id, at: r.at });
+    item.append(seen);
+    reminders.append(item);
+    const key = r.id + "@" + r.at;
+    if (!notified.has(key)) {
+      notified.add(key);
+      if ("Notification" in window && Notification.permission === "granted") new Notification(r.title, { body: r.when });
+    }
+  }
+  $("reminders").hidden = !data.reminders.length;
+  reminderCount = data.reminders.length;
+  drawTitle();
+
+  const sections = $("schedule-sections");
+  sections.replaceChildren();
+  if (data.problem) sections.append(el("p", "error", data.problem));
+  else if (!data.sections.length) sections.append(el("p", "hint", "Nothing is scheduled."));
+  for (const section of data.sections) {
+    sections.append(el("h3", section.key, section.heading));
+    const list = el("ul");
+    for (const row of section.items) {
+      const item = el("li");
+      if (row.kind === "task") {
+        const box = el("input", "mark");
+        box.type = "checkbox";
+        box.title = "Mark as done";
+        box.setAttribute("aria-label", "Mark as done: " + row.title);
+        box.onchange = () => scheduleAct("done", { id: row.id });
+        item.append(box);
+      } else item.append(el("span", "mark", "·"));
+      const what = el("span", "what", row.title);
+      what.append(el("span", "when", row.when));
+      if (row.notes) what.append(el("span", "notes", row.notes));
+      const remove = el("button", "delete", "×");
+      remove.type = "button";
+      remove.title = "Delete from the schedule";
+      remove.setAttribute("aria-label", remove.title + ": " + row.title);
+      remove.onclick = () => confirm(`Delete "${row.title}" from the schedule?`) && scheduleAct("remove", { id: row.id });
+      item.append(what, remove);
+      list.append(item);
+    }
+    sections.append(list);
+  }
+  $("schedule-notify").hidden = !("Notification" in window) || Notification.permission !== "default";
+}
+async function scheduleAct(action, body) {
+  try {
+    drawSchedule(await post("/api/schedule/" + action, body));
+  } catch (error) {
+    alert(error.message);
+  }
+}
+async function refreshSchedule() {
+  clearTimeout(scheduleTimer);
+  try {
+    drawSchedule(await api("/api/schedule"));
+  } catch (error) {
+    /* the server has gone; whatever the user does next will say so */
+  }
+  scheduleTimer = setTimeout(refreshSchedule, 20000);
+}
+$("schedule-open").onclick = () => {
+  $("schedule").showModal();
+  refreshSchedule();
+};
+$("schedule-close").onclick = () => $("schedule").close();
+$("schedule-notify").onclick = async () => {
+  await Notification.requestPermission();
+  refreshSchedule();
+};
+
 // ---- memory ----
 
 async function showMemory(facts) {
@@ -856,6 +956,7 @@ $("provider").onchange = () => {
 (async function start() {
   clearTranscript(WELCOME);
   showIdentity(null);
+  refreshSchedule(); // not waited for, and not held up by a provider that is slow to list its models
   const state = await refreshList();
   fillProviders(state);
   fillSearch(state.search);

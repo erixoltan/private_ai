@@ -18,6 +18,9 @@ Work goes on in the background for as long as the server runs:
 * A permission question waits for the user however long they are away. The
   page lists what is waiting (see App.activity), whichever conversation is open.
 * Research runs as a job with its own saved record.
+
+The page also shows the schedule and the reminders that have come due. A
+reminder stays on the page until the user dismisses it there.
 """
 
 from __future__ import annotations
@@ -33,7 +36,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from private_ai import research, search
+from datetime import datetime
+
+from private_ai import research, schedule, search
 from private_ai.approvals import chosen_folder, find_project
 from private_ai.agent import Agent, pick_model, ready
 from private_ai.client import ProviderError, local_models
@@ -353,6 +358,52 @@ class App:
                 for s in search.load_backends().values()
             ],
         }
+
+    # ---- the schedule ----
+
+    def schedule_state(self) -> dict:
+        """The agenda and the reminders now due, as the page shows them."""
+        now = datetime.now()
+
+        def row(entry: dict) -> dict:
+            item = entry["item"]
+            return {
+                "id": item["id"],
+                "kind": item["kind"],
+                "title": item["title"],
+                "at": entry["at"],
+                "when": schedule.line(entry, now).split(" — ", 1)[1].split(" · ")[0],
+                "notes": item.get("notes", ""),
+            }
+
+        try:
+            found = self.store.schedule.agenda(now)
+            reminders = self.store.schedule.due_reminders(now)
+        except schedule.ScheduleError as e:
+            return {"problem": str(e), "reminders": [], "sections": []}
+        headings = {"overdue": "Overdue", "today": "Today", "upcoming": "Coming up", "undated": "To do some time"}
+        return {
+            "problem": None,
+            "reminders": [row(e) for e in reminders],
+            "sections": [
+                {"key": key, "heading": heading, "items": [row(e) for e in found[key]]}
+                for key, heading in headings.items()
+                if found[key]
+            ],
+        }
+
+    def schedule_act(self, action: str, body: dict) -> dict:
+        """What the page's own buttons do: mark done, remove, or dismiss a reminder."""
+        try:
+            if action == "done":
+                self.store.schedule.done(body.get("id"), body.get("undo") is True)
+            elif action == "remove":
+                self.store.schedule.remove(body.get("id"))
+            else:
+                self.store.schedule.acknowledge(body.get("id"), str(body.get("at", "")))
+        except schedule.ScheduleError as e:
+            raise ApiError(400, str(e)) from None
+        return self.schedule_state()
 
     # ---- research, which runs in the background for as long as the server does ----
 
@@ -724,6 +775,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(app.folder(query.get("path", [""])[0]))
         elif method == "GET" and path == "/api/memory":
             self._json({"facts": app.store.memory()})
+        elif method == "GET" and path == "/api/schedule":
+            self._json(app.schedule_state())
+        elif method == "POST" and path in ("/api/schedule/done", "/api/schedule/remove", "/api/schedule/seen"):
+            self._json(app.schedule_act(path.rsplit("/", 1)[1], self._body()))
         elif method == "GET" and path == "/api/research":
             self._json(app.research_list())
         elif method == "POST" and path == "/api/research":

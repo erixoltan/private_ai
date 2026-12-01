@@ -10,7 +10,9 @@ import re
 import time
 from pathlib import Path
 
-from private_ai import identity
+from datetime import datetime
+
+from private_ai import identity, schedule
 from private_ai.client import ProviderError, chat, chat_stream, check_model, local_models
 from private_ai.providers import Provider, config_path
 from private_ai.store import Store
@@ -112,6 +114,33 @@ Research reports saved on the user's computer:
 
 What you remember about the user:
 {memory}
+"""
+
+SCHEDULE_NOTE = """
+You keep the user's schedule: tasks (things to do, open until marked done) and
+events (things that happen at a time). It is stored on this computer, and what
+it holds now is shown below. It is now {now}.
+- When the user tells you of an appointment, a deadline or something to do
+  later, add it with `schedule_add` without asking first, and say back what
+  you added with its weekday and date. If the date or time is unclear, ask.
+- When they say something is finished, mark it with `schedule_done`. Move or
+  correct things with `schedule_change`; delete only what was cancelled or
+  added by mistake, with `schedule_remove`.
+- Refer to items by the numbers shown, such as #12, when calling tools.
+- Take dates from this list of the coming days rather than working out
+  weekdays yourself: {calendar}.
+- If something is overdue, or starts within the next hour, say so in one
+  line at the start of your first reply in a conversation. Otherwise bring
+  the schedule up only when it bears on what the user is asking.
+- Below is what is open for the next {days} days. For anything else, such as
+  later dates or what was done, use `schedule_list`.
+{spoken}
+The user's schedule:
+{agenda}
+"""
+
+SCHEDULE_SPOKEN = """- Say dates and times as a person would ("Thursday at two"), and never read
+  out an item's number.
 """
 
 CODING_PROMPT = """
@@ -291,6 +320,14 @@ class Agent:
                 for j in [j for j in self.store.list_research() if j["status"] == "done"][:12]
             )
             or "(none yet)",
+        )
+        now = datetime.now()
+        prompt += SCHEDULE_NOTE.format(
+            now=f"{now:%A, %B} {now.day}, {now.year}, {now:%H:%M}",
+            calendar=schedule.calendar_line(now),
+            days=schedule.AGENDA_DAYS,
+            spoken=SCHEDULE_SPOKEN if self.voice else "",
+            agenda=schedule.agenda_text(self.store.schedule, now, schedule.AGENDA_DAYS),
         )
         if self.coding:
             prompt += CODING_PROMPT.format(project=self.toolbox.project)

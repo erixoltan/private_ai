@@ -12,11 +12,16 @@
     <h2>Waiting for you</h2>
     <ul id="waiting-list" class="items"></ul>
   </section>
+  <section id="reminders" hidden>
+    <h2>Reminders</h2>
+    <ul id="reminder-list" class="items"></ul>
+  </section>
   <button id="new" type="button">New conversation</button>
   <button id="new-code" type="button">New coding task</button>
   <ul id="conversations" class="items"></ul>
   <button id="research-open" type="button">New research</button>
   <ul id="research-list" class="items"></ul>
+  <button id="schedule-open" type="button" class="quiet">Schedule</button>
   <button id="memory-open" type="button" class="quiet">Memory</button>
 </aside>
 <main>
@@ -62,6 +67,14 @@
   <p class="hint">Given to the model at the start of every conversation.</p>
   <ul id="facts"></ul>
   <button id="memory-close" type="button">Close</button>
+</dialog>
+<dialog id="schedule">
+  <h2>Your schedule</h2>
+  <p class="hint">Kept in a file on this computer. To add or change something, tell the assistant in any conversation.
+    Tick a task when it is done.</p>
+  <div id="schedule-sections"></div>
+  <button id="schedule-notify" type="button" hidden>Show reminders as desktop notifications</button>
+  <button id="schedule-close" type="button">Close</button>
 </dialog>
 <dialog id="research">
   <h2>New research</h2>

@@ -705,7 +705,15 @@ class Handler(BaseHTTPRequestHandler):
         if origin and origin != f"http://{host}":
             return False  # sent by another site's page
         cookie = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE)
-        return cookie is not None and hmac.compare_digest(cookie.value, self.server.token)
+        if cookie is None or not hmac.compare_digest(cookie.value, self.server.token):
+            return False
+        self.server.last_seen = time.monotonic()
+        return True
+
+    def _welcome(self) -> None:
+        """Give the browser its cookie and send it to the page, without the secret in the address."""
+        cookie = f"{COOKIE}={self.server.token}; HttpOnly; SameSite=Strict; Path=/"
+        self._send(303, b"", "text/plain", {"Location": "/", "Set-Cookie": cookie})
 
     def _send(self, status: int, body: bytes, content_type: str, extra: dict | None = None) -> None:
         self.send_response(status)
@@ -747,10 +755,21 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and url.path == "/" and "token" in query:
                 if not hmac.compare_digest(query["token"][0], self.server.token):
                     raise ApiError(403, "That link is out of date. Use the one printed in the terminal.")
-                cookie = f"{COOKIE}={self.server.token}; HttpOnly; SameSite=Strict; Path=/"
-                return self._send(303, b"", "text/plain", {"Location": "/", "Set-Cookie": cookie})
+                return self._welcome()
+            # The link from `private-ai app`: a ticket that works once, so the lasting secret is
+            # never on a command line or in the browser's history.
+            if method == "GET" and url.path == "/" and "ticket" in query:
+                if not self.server.use_ticket(query["ticket"][0]):
+                    raise ApiError(403, "That link has been used or is out of date. Open private_ai again.")
+                return self._welcome()
             if not self._allowed():
                 raise ApiError(403, "Open the link printed in the terminal where private-ai web is running.")
+            if method == "POST" and url.path == "/api/ticket":
+                return self._json({"ticket": self.server.new_ticket()})
+            if method == "POST" and url.path == "/api/quit":
+                self._json({"ok": True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()  # shutdown waits for the loop
+                return
             self._route(method, url.path, query)
         except ApiError as e:
             self._json({"error": str(e)}, e.status)
@@ -878,12 +897,37 @@ class Handler(BaseHTTPRequestHandler):
         self._handle("DELETE")
 
 
-def make_server(app: App, port: int) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    server.daemon_threads = True
-    server.app = app
-    server.token = secrets.token_urlsafe(24)
-    return server
+TICKET_SECONDS = 60
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, app: App, port: int, token: str | None = None):
+        super().__init__(("127.0.0.1", port), Handler)
+        self.app = app
+        self.token = token or secrets.token_urlsafe(24)
+        self.last_seen = time.monotonic()  # when a page that holds the cookie last asked for anything
+        self.tickets: dict[str, float] = {}
+        self.ticket_lock = threading.Lock()
+
+    def new_ticket(self) -> str:
+        """A secret that opens the page once, within a minute."""
+        ticket = secrets.token_urlsafe(24)
+        with self.ticket_lock:
+            now = time.monotonic()
+            self.tickets = {t: until for t, until in self.tickets.items() if until > now}
+            self.tickets[ticket] = now + TICKET_SECONDS
+        return ticket
+
+    def use_ticket(self, ticket: str) -> bool:
+        with self.ticket_lock:
+            until = self.tickets.pop(ticket, None)
+        return until is not None and until > time.monotonic()
+
+
+def make_server(app: App, port: int, token: str | None = None) -> Server:
+    return Server(app, port, token)
 
 
 def run_web(

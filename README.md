@@ -26,6 +26,7 @@ Requires Python 3.11 or later. There are no other dependencies.
     private-ai chat --provider fireworks
     private-ai chat --resume   # continue the latest conversation
     private-ai web             # the same agent in a web page, on this machine only
+    private-ai app             # the web page as a desktop application (see below)
     private-ai agenda          # your schedule: what is overdue, today and the days ahead
 
 API keys and settings go in `~/.config/private_ai/config.toml`:
@@ -78,6 +79,66 @@ whole thing. Nothing is removed from the saved conversation.
 If you ask something in the wrong conversation, move it: in the web page use
 the arrows button on your question, in the terminal `/move N` (or `/move new`).
 The question and its answer go to the end of the conversation you choose.
+
+## As a desktop application
+
+`private-ai web` serves the page until you press Ctrl-C. `private-ai app` is
+the same page for a dock or taskbar icon:
+
+    private-ai app             # open the window, starting the server in the background if needed
+    private-ai app --status    # is the server running, and is it busy
+    private-ai app --restart   # stop it and start it again, to pick up new code
+    private-ai app --stop
+    private-ai app --install   # add a Private AI icon to your applications
+    private-ai app --uninstall
+
+* **The server stays running** after the window is closed, so replies and
+  research carry on and reminders are waiting when you look. Opening the icon
+  again opens a window on the same server. With `--quit-when-closed` it stops
+  itself once no window has been open for a few minutes and nothing is
+  running; unfinished replies and research keep it alive until they are done.
+* **The window** is one of its own, without tabs or an address bar, if
+  Chrome, Brave, Chromium or Edge is installed. Otherwise, or with
+  `--window tab`, it is a tab in your usual browser.
+* **Installing.** `--install` remembers the options given with it, so
+  `private-ai app --install --quit-when-closed` makes an icon that behaves
+  that way. Add `--login` to start the server whenever you log in. On Linux
+  the icon's right-click menu has Restart and Stop. Then pin it: on Linux,
+  find Private AI in your applications; on a Mac, drag it to the Dock from the
+  Applications folder inside your home folder.
+* **After changing the code** (a `git pull`, say) run
+  `private-ai app --restart`. It restarts with the options it had. A page left
+  open keeps working; reload it to get a changed page. Replies and research
+  that were running are stopped, and it tells you so.
+* **Keys.** An icon does not see what your terminal's shell sets, so API keys
+  must be in the config file, not only in environment variables.
+
+The server listens on port 8767 on this machine only (`--port` changes it).
+Its record, `app.json` in the data folder, holds its secret, readable only by
+you; `app.log` beside it says when it started and stopped.
+
+### Setting it up on a Mac
+
+1. Install Python 3.11 or later from python.org. The Python that comes with
+   macOS is older.
+2. Get the code somewhere other than Documents, Desktop or Downloads, which
+   macOS guards from background programs:
+
+       git clone <this repository> ~/git/private_ai
+       cd ~/git/private_ai
+
+3. Write `~/.config/private_ai/config.toml` with `default_provider` and the
+   provider's key (see `src/private_ai/providers.py`), and `chmod 600` it.
+4. Check it, then install the icon and have it start at login:
+
+       PYTHONPATH=src python3 -m private_ai check fireworks
+       PYTHONPATH=src python3 -m private_ai app --install --login
+
+5. Drag Private AI from `~/Applications` to the Dock.
+
+To update: `git pull`, then `PYTHONPATH=src python3 -m private_ai app --restart`.
+(With `pip install -e .` done once, `private-ai` works in place of
+`PYTHONPATH=src python3 -m private_ai`.)
 
 ## Schedule
 

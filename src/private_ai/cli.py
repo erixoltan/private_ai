@@ -134,6 +134,31 @@ def main(argv: list[str] | None = None) -> int:
         metavar="SECONDS",
         help="stop a reply left running this long with no browser tab watching it (default: 0, no limit)",
     )
+    p_app = sub.add_parser(
+        "app",
+        help="the web interface as a desktop application: open it in a window, with its server in the background",
+    )
+    p_app.add_argument("--port", type=int, help="port on 127.0.0.1 for the background server (default: 8767)")
+    p_app.add_argument(
+        "--window",
+        choices=("auto", "app", "tab"),
+        default="auto",
+        help="app: a window of its own, which needs Chrome, Brave, Chromium or Edge; tab: a tab in your usual "
+        "browser; auto (the default): app if it can",
+    )
+    p_app.add_argument(
+        "--quit-when-closed",
+        action="store_true",
+        help="stop the server once no window has been open for a few minutes and nothing is running "
+        "(default: it keeps running)",
+    )
+    p_app.add_argument("--restart", action="store_true", help="stop the server and start it again, to pick up new code")
+    p_app.add_argument("--stop", action="store_true", help="stop the server")
+    p_app.add_argument("--status", action="store_true", help="say whether the server is running")
+    p_app.add_argument("--serve", action="store_true", help="be the server, in this terminal (what the others start)")
+    p_app.add_argument("--install", action="store_true", help="add an icon for this to your applications")
+    p_app.add_argument("--login", action="store_true", help="with --install: also start the server when you log in")
+    p_app.add_argument("--uninstall", action="store_true", help="remove what --install added")
     p_voice = sub.add_parser(
         "voice", help="serve the agent to a voice front end on this machine: words in, the reply out as events"
     )
@@ -145,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
         metavar="PATH",
         help="file holding the secret the front end must send; made if missing (default: voice.token beside the config file)",
     )
-    for p in (p_chat, p_code, p_web):
+    for p in (p_chat, p_code, p_web, p_app):
         p.add_argument(
             "--trust",
             choices=approvals.TRUST_LEVELS,
@@ -210,6 +235,11 @@ def main(argv: list[str] | None = None) -> int:
         from private_ai.web import run_web
 
         return run_web(providers, default_provider_name(), args.port, args.detached_timeout, trust)
+
+    if args.command == "app":
+        from private_ai import desktop
+
+        return desktop.run(args, providers, default_provider_name(), trust)
 
     if args.command == "voice":
         from pathlib import Path

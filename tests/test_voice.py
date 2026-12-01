@@ -77,9 +77,14 @@ class VoiceTest(unittest.TestCase):
         FakeModel.script, FakeModel.requests = [], []
         FakeModel.side_replies, FakeModel.side_requests = [], []
         self.searched = []
+        self.search_seconds = 0.0
+        patch = mock.patch.object(voice.VoiceUI, "progress_after", 0.05)
+        patch.start()
+        self.addCleanup(patch.stop)
 
         def fake_search(backend, query, count=8, timeout=20):
             self.searched.append(query)
+            time.sleep(self.search_seconds)
             return [{"title": "Foxes", "url": "https://example.org/fox", "snippet": "Foxes eat voles.", "date": ""}]
 
         for target, name, fake in ((search, "current", lambda: BACKEND), (search, "search", fake_search)):
@@ -196,6 +201,7 @@ class VoiceTest(unittest.TestCase):
         FakeModel.script = [("web_search", {"query": "red fox diet"}), "Foxes eat voles."]
         cid = self.say("what do foxes eat, look it up")["conversation"]
         events = self.events(cid)
+        self.search_seconds = 0.3
         self.assertEqual(events[-1]["type"], "ask")
         self.assertIn("red fox diet", events[-1]["spoken"])
         self.assertTrue(events[-1]["spoken"].endswith("Say yes, yes to all, or no."))
@@ -205,7 +211,9 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual(answered["from"], events[-1]["n"] + 1)
         rest = self.events(cid, answered["from"])
         self.assertEqual(self.searched, ["red fox diet"])
-        self.assertIn("Searching the web.", [e["text"] for e in events + rest if e["type"] == "progress"])
+        # said once, while the search runs, and not before the question
+        self.assertEqual([e for e in events if e["type"] == "progress"], [])
+        self.assertEqual([e["text"] for e in rest if e["type"] == "progress"], ["Searching the web."])
         self.assertEqual(self.text(rest), "Foxes eat voles.")
         saved = self.finished(cid)
         self.assertEqual([m["role"] for m in saved["messages"]], ["user", "assistant", "tool", "assistant"])
@@ -216,8 +224,11 @@ class VoiceTest(unittest.TestCase):
         self.events(cid)
         answered = self.say("No, don't.", cid)
         self.assertEqual(answered["answered"], "n")
-        self.assertEqual(self.text(self.events(cid, answered["from"])), "I did not search.")
+        rest = self.events(cid, answered["from"])
+        self.assertEqual(self.text(rest), "I did not search.")
         self.assertEqual(self.searched, [])
+        time.sleep(0.15)  # longer than the wait before a tool's line is said
+        self.assertNotIn("progress", [e["type"] for e in self.events(cid, 0, until=())])
         self.assertIn("did not allow", self.finished(cid)["messages"][2]["content"])
 
     def test_yes_to_all_covers_later_searches_in_the_conversation(self):

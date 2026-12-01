@@ -62,6 +62,9 @@ MAX_NOTE = 8000
 MAX_HEARD = 20_000
 
 # Said in a second voice while a tool runs, so a silence is not taken for a failure.
+# Only once the tool has run this long: a permission question asked first is said
+# instead, and a tool that is done at once needs no line.
+PROGRESS_AFTER = 0.4
 PROGRESS = {
     "web_search": "Searching the web.",
     "read_news": "Checking the news.",
@@ -133,18 +136,38 @@ class VoiceUI(WebUI):
     """The agent's output as events for a front end that speaks (see tools.UI)."""
 
     model = ""
+    progress_after = PROGRESS_AFTER
+    _timer: threading.Timer | None = None
 
     def status(self, doing: str) -> None:
         changed = doing != self.doing
         super().status(doing)
         if not changed:
             return
+        self._cancel_progress()
         if doing.startswith("using ") and doing[6:] in PROGRESS:
-            self.turn.emit(type="progress", text=PROGRESS[doing[6:]])
+            self._timer = threading.Timer(self.progress_after, self._progress, [doing])
+            self._timer.daemon = True
+            self._timer.start()
         elif doing == "finishing":
             # The reply is complete. What follows (giving the conversation a
             # title) is not something to keep a listener waiting for.
             self.turn.emit(type="end", model=self.model)
+
+    def _cancel_progress(self) -> None:
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
+
+    def _progress(self, doing: str) -> None:
+        if self.doing == doing and not self.turn.done:  # the tool is still running
+            self.turn.emit(type="progress", text=PROGRESS[doing[6:]])
+
+    def ask(self, question: str, choices: dict[str, str]) -> str:
+        answer = super().ask(question, choices)
+        if answer == "n":
+            self._cancel_progress()  # the tool does not run, so there is nothing to announce
+        return answer
 
     def ask_extra(self, question: str, choices: dict[str, str]) -> dict:
         return {"spoken": spoken_question(question, choices)}

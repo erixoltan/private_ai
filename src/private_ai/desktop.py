@@ -402,6 +402,11 @@ def install(options: dict, window: str, login: bool) -> list[str]:
             "CFBundleShortVersionString": "1",
             "LSUIElement": True,  # it only opens a browser window; no Dock icon of its own that never stops bouncing
         }
+        if os.uname().machine == "arm64":
+            # The executable is a shell script, which has no architecture of its own, so on
+            # Apple Silicon macOS would run it under Rosetta and warn that it is an Intel app.
+            info["LSArchitecturePriority"] = ["arm64"]
+            info["LSRequiresNativeExecution"] = True
         (bundle / "Contents" / "Info.plist").write_bytes(plistlib.dumps(info))
         (bundle / "Contents" / "Resources" / f"{SLUG}.icns").write_bytes(icon_icns(icon_png()))
         script = bundle / "Contents" / "MacOS" / SLUG

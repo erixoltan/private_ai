@@ -16,9 +16,24 @@ This AI agent program enforces a local privacy policy.
 
 ## Using it
 
-Requires Python 3.11 or later. There are no other dependencies.
+Requires Python 3.11 or later. Running it needs nothing else: from this
+directory, `PYTHONPATH=src python3 -m private_ai` works as it is, in place of
+`private-ai` below.
 
-    uv pip install -e .        # or: pip install -e .
+To get the `private-ai` command, install it into a virtual environment. This
+step downloads the build tool (hatchling) from PyPI, so it needs a connection:
+
+    python3 -m venv .venv      # on Ubuntu or Debian, first: sudo apt install python3-venv
+    .venv/bin/pip install -e .
+    source .venv/bin/activate  # puts private-ai on your PATH in this shell
+
+With [uv](https://docs.astral.sh/uv/), which is installed separately:
+`uv venv && uv pip install -e .`, then activate the same way. A plain
+`pip install -e .` outside a virtual environment is refused by the system
+Python on recent Ubuntu and Debian ("externally-managed-environment").
+
+Ubuntu 24.04 and later come with a new enough Python. On 22.04 the system
+Python is 3.10, which is too old: `uv venv --python 3.12` downloads a newer one.
 
     private-ai providers       # what is configured, and each provider's data policy
     private-ai check           # test the connection to each provider

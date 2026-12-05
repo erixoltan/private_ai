@@ -79,9 +79,12 @@ function FindProxyForURL(url, host) {
   var no = "PROXY 127.0.0.1:1";
   host = host.toLowerCase().replace(/^\\[|\\]$/g, "");
   if (host == "localhost" || /\\.(localhost|local|internal|lan|home|intranet)$/.test(host) || host.indexOf(".") < 0 && host.indexOf(":") < 0) return no;
-  if (host.indexOf(":") >= 0) return /^(::1?$|f[cde]|::ffff:)/.test(host) ? no : "DIRECT";
+  var local6 = /^(::1?$|f[c-f]|::ffff:)/;
+  if (host.indexOf(":") >= 0) return local6.test(host) ? no : "DIRECT";
   var ip = dnsResolve(host);
   if (!ip) return "DIRECT";
+  // On a network with IPv6 the answer can be an IPv6 address, which isInNet cannot judge.
+  if (ip.indexOf(":") >= 0) return local6.test(ip.toLowerCase()) ? no : "DIRECT";
   var nets = [["0.0.0.0", "255.0.0.0"], ["10.0.0.0", "255.0.0.0"], ["100.64.0.0", "255.192.0.0"],
     ["127.0.0.0", "255.0.0.0"], ["169.254.0.0", "255.255.0.0"], ["172.16.0.0", "255.240.0.0"],
     ["192.168.0.0", "255.255.0.0"], ["224.0.0.0", "224.0.0.0"]];

@@ -17,7 +17,7 @@ Configuration lives only on this machine:
     context_tokens = 100000              # conversation size before older parts are summarised
 
     [providers.bedrock]
-    region = "us-east-2"                 # must be the Region the key was created in
+    region = "us-east-1"                 # each Region offers different models
 
     [providers.my_server]                # any OpenAI-compatible endpoint
     base_url = "http://localhost:8080/v1"
@@ -96,9 +96,12 @@ def _builtin(bedrock_region: str) -> dict[str, Provider]:
         ),
         Provider(
             name="bedrock",
-            # bedrock-runtime rather than bedrock-mantle: only it accepts the
-            # cross-Region inference profiles (us.zai.glm-5.3, ...) that newer models require.
-            base_url=f"https://bedrock-runtime.{bedrock_region}.amazonaws.com/openai/v1",
+            # bedrock-mantle: the endpoint a Bedrock API key is made for, which lists
+            # its own models and serves Anthropic's. The older bedrock-runtime endpoint
+            # is the only one that accepts cross-Region inference profiles
+            # (us.zai.glm-5.3, ...); to use it, set base_url in the config file to
+            # https://bedrock-runtime.REGION.amazonaws.com/openai/v1
+            base_url=f"https://bedrock-mantle.{bedrock_region}.api.aws/v1",
             key_env="AWS_BEARER_TOKEN_BEDROCK",  # the name AWS's own tools use
             key_aliases=("BEDROCK_API_KEY",),
             # An open-weights model: AWS keeps prompts for up to 30 days for some

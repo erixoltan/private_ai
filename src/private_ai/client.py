@@ -1,4 +1,6 @@
-"""Minimal OpenAI-compatible HTTP client built on the standard library.
+"""Minimal OpenAI-compatible HTTP client built on the standard library. Anthropic's
+models on Amazon Bedrock are the one exception: they are spoken to in
+Anthropic's Messages protocol and translated, so callers see no difference.
 
 Privacy properties this module is responsible for:
 
@@ -41,11 +43,13 @@ _opener = urllib.request.build_opener(_NoRedirect)
 
 
 @contextlib.contextmanager
-def _open(provider, url: str, body: dict | None, timeout: float, key_header: str = "Authorization"):
+def _open(
+    provider, url: str, body: dict | None, timeout: float, key_header: str = "Authorization", extra: dict | None = None
+):
     """Open a request and translate every failure, including ones while reading.
 
     provider is anything with api_key and is_local: a model provider or a search backend."""
-    headers = {"Accept": "application/json", "User-Agent": f"private_ai/{__version__}"}
+    headers = {"Accept": "application/json", "User-Agent": f"private_ai/{__version__}", **(extra or {})}
     if provider.api_key:
         if not (url.startswith("https://") or provider.is_local):
             raise ProviderError("refusing to send an API key over unencrypted HTTP")
@@ -93,7 +97,8 @@ def list_models(provider: Provider, timeout: float = 30) -> list[str]:
     return [m["id"] for m in data.get("data", [])]
 
 
-# Amazon Bedrock's runtime endpoint has no model list; its management endpoint does.
+# Amazon Bedrock's runtime endpoint (for a provider configured to use it rather
+# than Mantle) has no model list; its management endpoint does.
 _BEDROCK_RUNTIME = re.compile(r"https://bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com/")
 
 
@@ -164,6 +169,171 @@ def check_model(provider: Provider, model: str | None, timeout: float = 30) -> s
     return model
 
 
+# Amazon Bedrock's Mantle endpoint serves Anthropic's models only through
+# Anthropic's own Messages protocol, at a different path on the same host.
+_BEDROCK_MANTLE = re.compile(r"(https://bedrock-mantle\.[a-z0-9-]+\.api\.aws)/")
+_ANTHROPIC_HEADERS = {"anthropic-version": "2023-06-01"}
+
+
+def _anthropic_url(provider: Provider, model: str) -> str | None:
+    """Where to send a request for this model if it needs the Messages protocol."""
+    mantle = _BEDROCK_MANTLE.match(provider.base_url + "/")
+    return f"{mantle[1]}/anthropic/v1/messages" if mantle and model.startswith("anthropic.") else None
+
+
+def anthropic_body(model: str, messages: list[dict], tools: list[dict] | None, max_tokens: int) -> dict:
+    """An OpenAI-style conversation as a Messages request.
+
+    Only text and tool calls are carried over. The model's earlier reasoning is
+    never sent back: its reasoning blocks are valid only while everything before
+    them is unchanged, and this program rewrites the system prompt every turn."""
+    system: list[str] = []
+    out: list[dict] = []
+
+    def add(role: str, blocks: list[dict]) -> None:
+        if out and out[-1]["role"] == role:
+            out[-1]["content"] += blocks  # tool results for one reply must share a message
+        else:
+            out.append({"role": role, "content": blocks})
+
+    for m in messages:
+        content = m.get("content") or ""
+        if not isinstance(content, str):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        role = m["role"]
+        if role == "system" and not out:
+            system.append(content)
+        elif role == "tool":
+            add("user", [{"type": "tool_result", "tool_use_id": m.get("tool_call_id", ""), "content": content}])
+        elif role == "assistant":
+            blocks: list[dict] = [{"type": "text", "text": content}] if content.strip() else []
+            for call in m.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                try:
+                    given = json.loads(fn.get("arguments") or "{}")
+                except json.JSONDecodeError:
+                    given = {}
+                given = given if isinstance(given, dict) else {}
+                blocks.append({"type": "tool_use", "id": call.get("id", ""), "name": fn.get("name", ""), "input": given})
+            add("assistant", blocks or [{"type": "text", "text": "(no reply)"}])
+        elif content.strip():  # user, or an instruction given part-way through
+            add("user", [{"type": "text", "text": content}])
+
+    body: dict = {"model": model, "max_tokens": max_tokens, "messages": out}
+    if system:
+        body["system"] = "\n\n".join(system)
+    if tools:
+        body["tools"] = [
+            {
+                "name": t["function"]["name"],
+                "description": t["function"].get("description", ""),
+                "input_schema": t["function"].get("parameters") or {"type": "object", "properties": {}},
+            }
+            for t in tools
+        ]
+    return body
+
+
+def _anthropic_bodies(body: dict, effort: str | None = None) -> list[dict]:
+    """The request to try first, then the plain one. The first asks for a
+    readable summary of the model's reasoning, which older models reject."""
+    asked = {**body, "thinking": {"type": "adaptive", "display": "summarized"}}
+    if effort:
+        asked["output_config"] = {"effort": effort}
+    return [asked, body]
+
+
+def _anthropic_message(blocks: list[dict], stop_reason: str | None, details: dict | None = None) -> dict:
+    """Finished Messages content blocks as an OpenAI-style assistant message."""
+    text = "".join(b.get("text") or "" for b in blocks if b.get("type") == "text")
+    thinking = "".join(b.get("thinking") or "" for b in blocks if b.get("type") == "thinking")
+    calls = [b for b in blocks if b.get("type") == "tool_use"]
+    if stop_reason == "refusal" and not text.strip():
+        why = (details or {}).get("explanation") or (details or {}).get("category") or "no reason given"
+        raise ProviderError(f"the model declined this request ({why})")
+    message: dict = {"role": "assistant", "content": text}
+    if thinking:
+        message["thinking"] = thinking
+    if calls:
+        message["tool_calls"] = [
+            {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+            for c in calls
+        ]
+    return message
+
+
+def _anthropic_chat(provider: Provider, url: str, bodies: list[dict], timeout: float) -> dict:
+    for i, body in enumerate(bodies):
+        try:
+            with _open(provider, url, body, timeout, extra=_ANTHROPIC_HEADERS) as resp:
+                data = json.load(resp)
+            break
+        except ProviderError as e:
+            if "HTTP 400" not in str(e) or i == len(bodies) - 1:
+                raise
+    try:
+        blocks = [
+            {**b, "arguments": json.dumps(b.get("input") or {})} if b.get("type") == "tool_use" else b
+            for b in data["content"]
+        ]
+        message = _anthropic_message(blocks, data.get("stop_reason"), data.get("stop_details"))
+    except (KeyError, TypeError):
+        raise ProviderError(f"unexpected response shape: {json.dumps(data)[:300]}") from None
+    reasoning = message.pop("thinking", "")
+    if reasoning:
+        message["reasoning_content"] = reasoning
+    return {**message, "finish_reason": "length" if data.get("stop_reason") == "max_tokens" else "stop"}
+
+
+def _anthropic_stream(provider: Provider, url: str, bodies: list[dict], timeout: float, on_text, on_thinking, on_call, on_open):
+    blocks: dict[int, dict] = {}  # stream index -> content block being assembled
+    stop_reason = None
+    details = None
+    for i, body in enumerate(bodies):
+        try:
+            with _open(provider, url, {**body, "stream": True}, timeout, extra=_ANTHROPIC_HEADERS) as resp:
+                on_open(lambda: _cut(resp))
+                for raw in resp:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    event = json.loads(line[5:].strip())
+                    kind = event.get("type")
+                    if kind == "error":
+                        raise ProviderError(f"provider error mid-stream: {json.dumps(event.get('error'))[:300]}")
+                    if kind == "content_block_start":
+                        start = event.get("content_block") or {}
+                        block = blocks[event.get("index", 0)] = {**start, "arguments": ""}
+                        if block.get("type") == "tool_use":
+                            on_call(block.get("name", ""))
+                        for key, tell in (("text", on_text), ("thinking", on_thinking)):
+                            if block.get("type") == key and block.get(key):
+                                tell(block[key])
+                    elif kind == "content_block_delta":
+                        block = blocks.setdefault(event.get("index", 0), {"type": "text", "text": "", "arguments": ""})
+                        delta = event.get("delta") or {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            block["text"] = (block.get("text") or "") + delta["text"]
+                            on_text(delta["text"])
+                        elif delta.get("type") == "thinking_delta" and delta.get("thinking"):
+                            block["thinking"] = (block.get("thinking") or "") + delta["thinking"]
+                            on_thinking(delta["thinking"])
+                        elif delta.get("type") == "input_json_delta":
+                            block["arguments"] += delta.get("partial_json") or ""
+                    elif kind == "message_delta":
+                        stop_reason = (event.get("delta") or {}).get("stop_reason") or stop_reason
+                        details = (event.get("delta") or {}).get("stop_details") or details
+            break
+        except ProviderError as e:
+            if "HTTP 400" not in str(e) or i == len(bodies) - 1:
+                raise
+    done = [blocks[k] for k in sorted(blocks)]
+    for block in done:
+        if block.get("type") == "tool_use":
+            block["arguments"] = block["arguments"] or json.dumps(block.get("input") or {})
+    return _anthropic_message(done, stop_reason, details)
+
+
 def chat(
     provider: Provider,
     messages: list[dict],
@@ -178,6 +348,10 @@ def chat(
     reasoning_effort ("low" or "high") asks a thinking model to think less or
     more. It is a request: a provider or model that rejects it is asked again without it."""
     model = check_model(provider, model, timeout)
+    url = _anthropic_url(provider, model)
+    if url:
+        plain = anthropic_body(model, messages, None, max_tokens or 16_000)
+        return _anthropic_chat(provider, url, _anthropic_bodies(plain, reasoning_effort), timeout)
     body: dict = {"model": model, "messages": messages, "stream": False}
     if max_tokens is not None:
         body["max_tokens"] = max_tokens
@@ -228,6 +402,10 @@ def chat_stream(
     the connection from another thread, which ends the stream where it is;
     the caller then knows the message is not whole."""
     model = check_model(provider, model, min(timeout, 30))
+    url = _anthropic_url(provider, model)
+    if url:
+        bodies = _anthropic_bodies(anthropic_body(model, messages, tools, 64_000))
+        return _anthropic_stream(provider, url, bodies, timeout, on_text, on_thinking, on_call, on_open)
     body: dict = {"model": model, "messages": messages, "stream": True}
     if tools:
         body["tools"] = tools

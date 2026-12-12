@@ -52,7 +52,7 @@ API keys and settings go in `~/.config/private_ai/config.toml`:
     BEDROCK_API_KEY = "..."
 
     [providers.bedrock]
-    region = "us-east-2"                # the Region the Bedrock key was created in
+    region = "us-east-1"                # each Region offers different models (default us-west-2)
 
 Conversations, the agent's memory of your preferences, your schedule, pages it
 has read and research reports are plain files in `~/.local/share/private_ai/`.

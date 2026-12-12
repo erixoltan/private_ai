@@ -139,3 +139,114 @@ class ConfigTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeMessages(BaseHTTPRequestHandler):
+    """Anthropic's Messages protocol: refuses the reasoning request once, as an older model would."""
+
+    requests: list = []
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeMessages.requests.append((self.path, self.headers.get("anthropic-version"), request))
+        if "thinking" in request:
+            body, code = json.dumps({"error": {"message": "thinking: not supported"}}).encode(), 400
+        elif request.get("stream"):
+            events = [
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "hm"}},
+                {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Look"}},
+                {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "ing."}},
+                {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "t1", "name": "read", "input": {}}},
+                {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": '{"path":'}},
+                {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": ' "a"}'}},
+                {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+                {"type": "message_stop"},
+            ]
+            body, code = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode(), 200
+        else:
+            reply = {"content": [{"type": "text", "text": "pong"}], "stop_reason": "max_tokens"}
+            body, code = json.dumps(reply).encode(), 200
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class AnthropicTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), FakeMessages)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        from unittest import mock
+
+        from private_ai import client
+
+        self.real_url = client._anthropic_url
+        FakeMessages.requests = []
+        url = f"http://127.0.0.1:{self.server.server_port}/anthropic/v1/messages"
+        patch = mock.patch("private_ai.client._anthropic_url", lambda provider, model: url)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.provider = Provider(name="fake", base_url="http://127.0.0.1:1/v1", model="anthropic.claude-x")
+
+    def test_only_anthropic_models_on_mantle_use_messages(self):
+        mantle = Provider(name="bedrock", base_url="https://bedrock-mantle.us-east-1.api.aws/v1")
+        messages = "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages"
+        self.assertEqual(self.real_url(mantle, "anthropic.claude-opus-5-5"), messages)
+        self.assertIsNone(self.real_url(mantle, "zai.glm-5"))
+        self.assertIsNone(self.real_url(self.provider, "anthropic.claude-opus-5-5"))
+
+    def test_conversation_is_translated(self):
+        from private_ai.client import anthropic_body
+
+        tools = [{"type": "function", "function": {"name": "read", "description": "d", "parameters": {"type": "object"}}}]
+        call = {"id": "t1", "type": "function", "function": {"name": "read", "arguments": '{"path": "a"}'}}
+        body = anthropic_body(
+            "m",
+            [
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "", "tool_calls": [call, {**call, "id": "t2"}]},
+                {"role": "tool", "tool_call_id": "t1", "content": "one"},
+                {"role": "tool", "tool_call_id": "t2", "content": "two"},
+            ],
+            tools,
+            100,
+        )
+        self.assertEqual(body["system"], "be brief")
+        self.assertEqual(body["tools"], [{"name": "read", "description": "d", "input_schema": {"type": "object"}}])
+        self.assertEqual([m["role"] for m in body["messages"]], ["user", "assistant", "user"])
+        self.assertEqual(body["messages"][1]["content"][0], {"type": "tool_use", "id": "t1", "name": "read", "input": {"path": "a"}})
+        self.assertEqual([b["tool_use_id"] for b in body["messages"][2]["content"]], ["t1", "t2"])
+
+    def test_chat(self):
+        reply = chat(self.provider, [{"role": "user", "content": "ping"}], reasoning_effort="low")
+        self.assertEqual((reply["content"], reply["finish_reason"]), ("pong", "length"))
+        (path, version, first), (_, _, second) = FakeMessages.requests
+        self.assertEqual((path, version), ("/anthropic/v1/messages", "2023-06-01"))
+        self.assertEqual(first["output_config"], {"effort": "low"})
+        self.assertNotIn("thinking", second)
+
+    def test_stream(self):
+        from private_ai.client import chat_stream
+
+        said, thought, called = [], [], []
+        reply = chat_stream(
+            self.provider, [{"role": "user", "content": "go"}], on_text=said.append, on_thinking=thought.append, on_call=called.append
+        )
+        self.assertEqual((said, thought, called), (["Look", "ing."], ["hm"], ["read"]))
+        self.assertEqual(reply["content"], "Looking.")
+        self.assertEqual(reply["thinking"], "hm")
+        self.assertEqual(reply["tool_calls"], [{"id": "t1", "type": "function", "function": {"name": "read", "arguments": '{"path": "a"}'}}])

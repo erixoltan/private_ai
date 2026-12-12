@@ -471,10 +471,11 @@ async function loadModels(preferred) {
   loading.value = ""; // sending now uses the provider's default model
   select.replaceChildren(loading);
   let models = [];
+  let failure = "";
   try {
     models = (await api("/api/models?provider=" + encodeURIComponent(name))).models;
   } catch (error) {
-    /* the provider may not offer a list; fall back to its default below */
+    failure = String(error.message || error); // the provider may not offer a list; fall back to its default below
   }
   if ($("provider").value !== name) return; // changed again while loading
   const chosen = preferred || p.model || models[0] || "";
@@ -482,6 +483,12 @@ async function loadModels(preferred) {
   select.replaceChildren();
   for (const m of models) select.append(el("option", "", m));
   select.value = chosen;
+  select.title = failure ? "The list of models could not be loaded: " + failure : "";
+  if (failure && models.length) {
+    const why = el("option", "", "(list unavailable: hover for the reason)");
+    why.disabled = true;
+    select.append(why);
+  }
   if (!models.length) {
     const none = el("option", "", "(no models found)");
     none.value = "";

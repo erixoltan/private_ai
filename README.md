@@ -14,6 +14,9 @@ This AI agent program enforces a local privacy policy.
 
 * You can configure a local privacy policy that protects your information.
 
+New here? [GETTING_STARTED.md](GETTING_STARTED.md) goes from installing to a
+first conversation, step by step.
+
 ## Using it
 
 Requires Python 3.11 or later. Running it needs nothing else: from this

@@ -1,6 +1,7 @@
 "use strict";
 // Everything shown comes from the local server. Model output is only ever
-// inserted as text (textContent), never as HTML.
+// inserted as text (textContent), never as HTML. The formatted view builds
+// its elements in markdown.js, under the same rule.
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, className, text) => {
@@ -43,12 +44,56 @@ function append(node) {
   $("transcript").append(node);
   if (stick) node.scrollIntoView({ block: "end" });
 }
+
+// ---- formatted or raw ----
+// A reply or a report is Markdown. It is shown either formatted, as a web page
+// would show it, or raw, exactly as the model wrote it. The choice is kept in
+// this browser.
+
+let formatted = localStorage.getItem("private_ai.formatted") !== "no";
+function showMarkdown(node, raw) {
+  node.raw = raw;
+  node.classList.toggle("md", formatted);
+  if (formatted) node.replaceChildren(renderMarkdown(raw));
+  else node.textContent = raw;
+}
+function showPlain(node, text) {
+  delete node.raw;
+  node.classList.remove("md");
+  node.textContent = text;
+}
+// While a reply is arriving it is drawn again at most once a frame.
+let redraw = null;
+function drawSoon(node) {
+  if (redraw) return;
+  redraw = requestAnimationFrame(() => {
+    redraw = null;
+    const stick = nearBottom();
+    showMarkdown(node, node.raw);
+    if (stick) $("transcript").scrollTop = $("transcript").scrollHeight;
+  });
+}
+function setFormatted(value) {
+  formatted = value;
+  localStorage.setItem("private_ai.formatted", value ? "yes" : "no");
+  $("formatted").checked = value;
+  for (const node of document.querySelectorAll("#transcript .block.text, #research-report")) {
+    if (node.raw !== undefined) showMarkdown(node, node.raw);
+  }
+}
+
 function closeThinking() {
   if (lastBlock && lastBlock.type === "thinking") lastBlock.node.closest("details").open = false;
 }
 function addBlock(type, text, live) {
   let target;
   if (lastBlock && lastBlock.type === type && (type === "text" || type === "thinking")) {
+    if (type === "text") {
+      lastBlock.node.raw += text;
+      if (live) drawSoon(lastBlock.node);
+      else showMarkdown(lastBlock.node, lastBlock.node.raw);
+      return;
+    }
     const stick = nearBottom();
     lastBlock.node.textContent += text;
     if (stick) lastBlock.node.scrollIntoView({ block: "end" });
@@ -64,6 +109,7 @@ function addBlock(type, text, live) {
     append(details);
   } else {
     target = el("div", "block " + type, type === "notice" ? `[${text}]` : text);
+    if (type === "text") showMarkdown(target, text);
     if (type === "user") {
       const move = el("button", "move", "⇄");
       move.type = "button";
@@ -571,7 +617,7 @@ async function openResearch(id) {
   history.replaceState(null, "", "#research:" + id);
   document.body.classList.remove("menu-open");
   $("research-actions").replaceChildren();
-  $("research-report").textContent = "";
+  showPlain($("research-report"), "");
   await refreshResearch();
 }
 async function drawResearch(id) {
@@ -605,7 +651,7 @@ async function drawResearch(id) {
       // The plan is the thinking behind the report: its outline and the reasoning for each section.
       const toggle = button("Show the plan", () => {
         const showingPlan = toggle.textContent === "Show the report";
-        $("research-report").textContent = showingPlan ? job.report : job.outline;
+        showMarkdown($("research-report"), showingPlan ? job.report : job.outline);
         toggle.textContent = showingPlan ? "Show the plan" : "Show the report";
       });
     }
@@ -631,7 +677,8 @@ async function drawResearch(id) {
       : job.status === "interrupted"
         ? "\n\nThis research was cut off: private-ai stopped while it was running."
         : "";
-  $("research-report").textContent = job.report || progress + failed;
+  if (job.report) showMarkdown($("research-report"), job.report);
+  else showPlain($("research-report"), progress + failed);
 }
 async function refreshResearch() {
   const data = await api("/api/research");
@@ -955,6 +1002,8 @@ $("menu").onclick = () => document.body.classList.toggle("menu-open");
 $("memory-open").onclick = () => showMemory();
 $("memory-close").onclick = () => $("memory").close();
 $("move-close").onclick = () => $("move").close();
+$("formatted").checked = formatted;
+$("formatted").onchange = () => setFormatted($("formatted").checked);
 $("provider").onchange = () => {
   showPolicy();
   loadModels();

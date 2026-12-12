@@ -104,9 +104,9 @@ class WebTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"<title>private_ai</title>", body)
         self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
-        for name in ("app.js", "app.css"):
+        for name in ("app.js", "markdown.js", "app.css"):
             self.assertEqual(self.request("/" + name)[0], 200)
-        for name in ("index.html", "app.js", "app.css"):
+        for name in ("index.html", "app.js", "markdown.js", "app.css"):
             text = (Path(__file__).parent.parent / "src/private_ai/web_static" / name).read_text()
             self.assertNotRegex(text, r"(src|href)=\"https?://")
             self.assertNotIn("innerHTML", text)

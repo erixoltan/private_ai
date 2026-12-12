@@ -47,7 +47,7 @@ from private_ai.store import Store
 from private_ai.tools import Stopped
 
 STATIC = Path(__file__).with_name("web_static")
-STATIC_TYPES = {"index.html": "text/html", "app.js": "text/javascript", "app.css": "text/css"}
+STATIC_TYPES = {"index.html": "text/html", "app.js": "text/javascript", "markdown.js": "text/javascript", "app.css": "text/css"}
 COOKIE = "private_ai_token"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 MAX_BODY = 1_000_000

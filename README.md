@@ -85,6 +85,12 @@ which is how slow is told from stuck. The button beside it is blue when there
 is nothing to send, green when it would send what you typed, and red when it
 would stop the work. Stop takes effect at once, even while the model is silent.
 
+Replies and research reports are written in Markdown. With "Formatted" ticked
+at the top of the page they are shown as a web page would show them, with
+headings, lists, tables and links; unticked, you see the raw text exactly as
+the model wrote it. The choice is remembered by your browser. Formatting is
+done in the page itself and never treats what the model wrote as HTML.
+
 Pressing Ctrl-C stops all of it. A reply that was not finished is lost.
 Research keeps what it had gathered, and is shown as stopped or interrupted.
 

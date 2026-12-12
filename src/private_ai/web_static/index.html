@@ -30,6 +30,8 @@
     <label>Provider <select id="provider"></select></label>
     <label>Model <select id="model"></select></label>
     <label>Web search <select id="search"></select></label>
+    <label title="Ticked: replies and reports are shown formatted. Unticked: the raw text, with its Markdown marks."><input
+      id="formatted" type="checkbox"> Formatted</label>
     <p id="policy"></p>
     <p id="search-policy"></p>
   </header>
@@ -53,7 +55,7 @@
   <section id="research-view" hidden>
     <p id="research-question"></p>
     <div id="research-actions"></div>
-    <pre id="research-report"></pre>
+    <div id="research-report"></div>
   </section>
   <form id="composer">
     <p id="status" role="status"><span id="status-dot"></span><span id="status-text">Idle</span></p>
@@ -93,6 +95,7 @@
   <ul id="targets"></ul>
   <button id="move-close" type="button">Cancel</button>
 </dialog>
+<script src="markdown.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

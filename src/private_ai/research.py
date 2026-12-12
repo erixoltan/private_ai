@@ -194,6 +194,8 @@ class Research:
         self.thoughts = ""  # the model's reasoning for its latest answer, when the provider reveals it
         self.taken: set[str] = set()
         self.per_site: dict[str, int] = {}
+        self.searched = 0  # searches that were answered
+        self.search_error = ""  # why the latest one that was not, failed
 
     def _say(self, message: str) -> None:
         if self.stop.is_set():
@@ -226,8 +228,10 @@ class Research:
             try:
                 results = search.search(self.backend, query)
             except ProviderError as e:
+                self.search_error = str(e)
                 self._say(f"search failed: {query} ({e})")
                 continue
+            self.searched += 1
             self._say(f"searched {self.backend.name} for: {query} ({len(results)} found)")
             found.append(results)
         return found
@@ -308,6 +312,12 @@ class Research:
                 self.job.update(identity.choose(self.provider, self.model, topic, "research report") or {})
             if not self.job.get("gathered"):  # otherwise an earlier run got this far
                 self._gather(topic)
+                if self.search_error and not self.searched:
+                    # Nothing was gathered, so the job is left as one that can be started again.
+                    raise ProviderError(
+                        f"every search failed, so nothing was read ({self.search_error}). "
+                        f"Choose a web search service other than {self.backend.name} and start again"
+                    )
                 self.job["gathered"] = True
             if not self.job["sources"]:
                 raise ProviderError("no page that could be read had anything on the topic")

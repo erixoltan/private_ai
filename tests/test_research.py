@@ -169,6 +169,16 @@ class ResearchTest(ResearchCase):
         self.assertEqual(job["status"], "failed")
         self.assertIn("anything on the topic", job["error"])
 
+    def test_a_search_service_that_does_not_answer_is_named_as_the_reason(self):
+        FakeModel.side_replies = ['["plums", "ripe plums"]', '["more plums"]']
+        down = mock.Mock(side_effect=research.ProviderError("no SearXNG server is answering at http://localhost:8888"))
+        with mock.patch.object(search, "search", down):
+            job = self.run_job()
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("every search failed", job["error"])
+        self.assertIn("no SearXNG server is answering", job["error"])
+        self.assertFalse(job.get("gathered"))  # so it is offered as "Start again", not "Write the report again"
+
     def test_researcher_is_shown_the_topic_and_pages_only(self):
         self.store.remember("The user's diary password is hunter2.")
         conversation = self.store.new_conversation()

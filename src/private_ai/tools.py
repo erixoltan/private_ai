@@ -73,6 +73,7 @@ from typing import Protocol
 
 from private_ai import browser as browser_module
 from private_ai import changes, redact
+from private_ai import sandbox as sandbox_module
 from private_ai import research, schedule, search, sensitive
 from private_ai.approvals import Policy, find_project
 from private_ai.client import ProviderError
@@ -347,7 +348,10 @@ CODE_TOOLS = [
         "Run a shell command in the project folder and return its output and exit code. Nobody can type into "
         "it: to test a program that asks questions, give the answers in `input`. It is stopped at the time "
         "limit, so do not start servers or watchers. The user approves commands according to their own rules.",
-        optional=("seconds", "input"),
+        optional=("seconds", "input", "outside", "reason"),
+        outside="Set to yes to ask for this command to run outside the sandbox, when it cannot work inside: it "
+        "needs the network, or to change something outside the project. The user is asked. Leave out otherwise.",
+        reason="With outside: one line for the user on why the sandbox will not do.",
         command="The command line, as you would type it in a shell.",
         input="What to type into the program, one line for each thing it asks. When this is used up, or if it "
         "is left out, the program reads end-of-input.",
@@ -386,6 +390,13 @@ def refusal(answer: str, denied: str = DENIED) -> str:
     if len(said) < 3 or said.lower() in ("no", "nope", "no."):
         return denied
     return f"{denied} They said: {said[:1000]}"
+
+
+# What a command says when it has run into the sandbox.
+_WALL = re.compile(
+    r"Permission denied|Read-only file system|Operation not permitted|Network is unreachable|"
+    r"Could not resolve|[Nn]ame resolution|Name or service not known|Connection refused|EACCES|ENETUNREACH"
+)
 
 
 class Stopped(Exception):
@@ -432,6 +443,10 @@ class Toolbox:
         self.policy = Policy(self.project, provider.is_local, trust)
         self.policy.folders = list(folders)
         self.policy.project_readable = coding
+        # What confines this task's commands, if this machine can (see sandbox.py). None outside coding: no commands.
+        self.sandbox = (
+            sandbox_module.Sandbox(self.project, (config_path().resolve().parent, store.root.resolve())) if coding else None
+        )
         self._cut = ""  # why the last walk over a folder stopped early, if it did
         self.stopped: Callable[[], bool] = lambda: False  # set by an interface that can stop a turn from outside
         self._key_names: set[str] | None = None
@@ -865,6 +880,7 @@ class Toolbox:
                 "read": f"reading anything in {wider[0]}",
                 "write": f"changing any file in {wider[0]}",
                 "run": "commands of this kind: " + ", ".join(wider),
+                "outside": "commands of this kind, outside the sandbox: " + ", ".join(wider),
                 "click": f"clicking anything on {wider[0]}, except what looks as if it buys, sends or deletes",
                 "type": f"typing anything into {wider[0]}",
             }[action]
@@ -1125,7 +1141,7 @@ class Toolbox:
         # Unbuffered, so that what a Python program printed is not lost if it is stopped at the time limit.
         return {k: v for k, v in os.environ.items() if k not in self._key_names} | {"PYTHONUNBUFFERED": "1"}
 
-    def _run_command(self, command: str, seconds: str = "", input: str = "") -> str:
+    def _run_command(self, command: str, seconds: str = "", input: str = "", outside: str = "", reason: str = "") -> str:
         command = command.strip()
         if not command:
             raise ToolError("no command was given.")
@@ -1134,19 +1150,43 @@ class Toolbox:
         except ValueError:
             limit = COMMAND_SECONDS
         off_limits = (config_path().resolve().parent, self.store.root.resolve())
+        box = self.sandbox if self.sandbox and self.sandbox.active else None
+        confined = bool(box) and outside.strip().lower() not in ("yes", "true", "1")
+        if confined:
+            action = "run"
+            question = (
+                f"Allow the assistant to run this command in {self.cwd}, in the sandbox?\n  $ {command}\n"
+                f"In the sandbox {box.describe()}.\n{self._destination('output')}"
+            )
+        elif box:
+            action = "outside"
+            question = (
+                f"Allow the assistant to run this command OUTSIDE the sandbox, in {self.cwd}?\n  $ {command}\n"
+                f"Its reason: {' '.join(reason.split())[:300] or 'none given'}\n"
+                "Outside the sandbox it can do anything you can: read and change any file, and use the network.\n"
+                f"{self._destination('output')}"
+            )
+        else:
+            action = "run"
+            question = f"Allow the assistant to run this command in {self.cwd}?\n  $ {command}\n{self._destination('output')}"
         self._permit(
-            "run",
+            action,
             command,
-            f"Allow the assistant to run this command in {self.cwd}?\n  $ {command}\n{self._destination('output')}",
+            question,
             sensitive.mentioned(command, off_limits),
             f"\nTyped into it:\n{input[:500]}{'[...]' if len(input) > 500 else ''}" if input else "",
         )
+        argv, env = [shutil.which("bash") or "sh", "-c", command], self._command_env()
+        restore = None
+        if confined:
+            restore = box.guard()
+            argv, env = box.command(command, self.cwd, env, self.policy.folders, shutil.which("bash") or "/bin/sh")
         self.ui.status(f"running, for {limit} seconds at most: {command[:120]}")
         started = time.monotonic()
         process = subprocess.Popen(
-            [shutil.which("bash") or "sh", "-c", command],
+            argv,
             cwd=self.cwd,
-            env=self._command_env(),
+            env=env,
             stdin=subprocess.PIPE if input else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -1203,4 +1243,18 @@ class Toolbox:
         self.ui.notice(f"ran: {command[:100]} ({result}, {took:.1f}s)")
         if ended.startswith("stopped at"):
             result += ". Nothing after that point ran. Find out why it was slow or waiting, and make the run shorter, before asking for more time"
-        return f"{result}\n{output.strip() or '(no output)'}"
+        notes = ""
+        if restore:
+            put_back = restore()
+            if put_back:
+                self.ui.notice("the command changed files that git runs or obeys; they were put back: " + ", ".join(put_back))
+                notes += (
+                    "\n[The command changed " + ", ".join(put_back) + ". Git runs or obeys those files, so they were "
+                    "put back as they were. If the change is wanted, tell the user.]"
+                )
+            if process.returncode and _WALL.search(output):
+                notes += (
+                    "\n[This ran in the sandbox: " + box.describe() + ". If it failed only because of that and the "
+                    "work needs it, call run_command again with outside set to yes and a reason; the user is asked.]"
+                )
+        return f"{result}\n{output.strip() or '(no output)'}{notes}"

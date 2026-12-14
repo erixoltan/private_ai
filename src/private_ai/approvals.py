@@ -66,8 +66,10 @@ from pathlib import Path
 
 from private_ai.providers import config_path
 
-ACTIONS = ("read", "write", "run", "click", "type")
+# outside: run a command outside the sandbox that commands are otherwise confined to (sandbox.py).
+ACTIONS = ("read", "write", "run", "outside", "click", "type")
 SITE_ACTIONS = ("click", "type")
+COMMAND_ACTIONS = ("run", "outside")
 DECISIONS = ("allow", "ask", "deny")
 TRUST_LEVELS = ("ask", "project", "all")
 
@@ -282,8 +284,12 @@ class Policy:
 
     def decide(self, action: str, target: str) -> tuple[str, Rule | None]:
         """allow, ask or deny, and the rule that settled it (None when no rule did)."""
-        rules = [rule for rule in self.rules() if rule.action == action]
-        if action != "run":
+        # A rule against a command holds wherever it would run; a rule that allows one in the sandbox allows it only there.
+        rules = [
+            rule for rule in self.rules()
+            if rule.action == action or (action == "outside" and rule.action == "run" and rule.decision != "allow")
+        ]
+        if action not in COMMAND_ACTIONS:
             matches = _site_matches if action in SITE_ACTIONS else self._path_matches
             for decision in ("deny", "ask", "allow"):
                 for rule in rules:
@@ -313,14 +319,14 @@ class Policy:
         it. Empty when the request is one that should only ever be approved once."""
         if action in SITE_ACTIONS:
             return [target]
-        if action != "run":
+        if action not in COMMAND_ACTIONS:
             path = Path(target)
             inside = path == self.project or self.project in path.parents
             return [str(self.project if inside else path if path.is_dir() else path.parent)]
         parts = split_command(target)
         if parts is None:
             return []
-        allows = [rule for rule in self.rules() if rule.action == "run" and rule.decision == "allow"]
+        allows = [rule for rule in self.rules() if rule.action == action and rule.decision == "allow"]
         patterns = []
         for part in parts:
             if any(_command_matches(rule.match, part) for rule in allows):

@@ -568,15 +568,69 @@ twice for what you refused), and after six calls in a row that failed or only
 repeated an earlier one, the work stops and says so. This applies in every
 conversation, not only coding.
 
-**A command is not confined.** Once it is allowed to run it can do anything
-you can do: read any file, use the network, delete things. Approving commands
-is the only control, so approve patterns with that in mind (`cat *` allows
-reading any file and sending it to the model). Three things are done for you:
-the API keys this program uses are removed from the command's environment,
-nobody can type into it, and it is stopped after a time limit (two minutes
-unless the model asks for more, ten at most) along with everything it started.
-The status line shows the limit while a command runs. The model itself may
-take as long as it needs, provided it is never silent for ten minutes.
+### The sandbox
+
+On Linux, a command runs in a sandbox. In it, a command can:
+
+* **change files** in the project and in a temporary folder of its own
+  (`$TMPDIR`), and nowhere else;
+* **read** the system and your home folder, so that tools installed there
+  work, except the places secrets are kept (`~/.ssh`, `~/.aws`, browser
+  profiles and the rest of the list under Files) and this program's own
+  config and data. Folders the task may read are readable; anything else
+  outside your home folder is not there for it;
+* **use no network** but its own 127.0.0.1. A test can start a server and
+  talk to it, but nothing can be fetched or sent, and services running on
+  this machine (a database, Docker, your SSH agent) cannot be reached.
+
+Whatever the command starts is confined with it, and it cannot take the
+confinement off. It needs nothing installed: it uses what the Linux kernel
+gives every user (Landlock, a network namespace, seccomp). Where the kernel
+does not let a user make a network of their own, a command gets no network at
+all, not even 127.0.0.1, and the question says so.
+
+**Running outside it.** A command that cannot work there, because it has to
+install a package, fetch from a remote or reach a database on this machine, is
+asked for by the assistant as one to run outside the sandbox, with its reason.
+That is a different question, marked OUTSIDE, and outside the sandbox a
+command can do anything you can. An approval for a command in the sandbox
+does not cover it outside: "any command in this task" means in the sandbox,
+and so does a saved `run` rule. To allow some commands outside without
+asking, answer the question with a wider approval or write a rule with
+`action = "outside"`. `ask` and `deny` rules for `run` apply outside as well.
+
+What the sandbox does not do:
+
+* A secrets file inside the project, such as `.env`, can be read by a command.
+  Hiding it would stop commands making files beside it. What a command prints
+  is still scanned for secrets.
+* The project's files are the command's to change, among them ones that run
+  later, such as a Makefile or a test. Two that git runs or obeys,
+  `.git/hooks` and `.git/config`, are put back if a command in the sandbox
+  changes them, and you are told.
+* A folder that holds a hidden place, such as your home folder itself, cannot
+  be listed by a command, though what is in it can be opened by name.
+* Caches are not shared with your own: a command gets an empty cache folder
+  for the task, so a build may be slower the first time.
+
+Settings, under `[sandbox]` in the config file:
+
+    enabled = false                     # run commands unconfined
+    write = ["~/.cache/go-build"]       # more folders commands may change
+
+On a Mac, or a Linux too old for Landlock (before 5.13), there is no sandbox:
+`private-ai code` says so when it starts, and so does the page. There, and
+with `enabled = false`, a command that is allowed to run can do anything you
+can: read any file, use the network, delete things. Approving commands is then
+the only control, so approve patterns with that in mind (`cat *` allows
+reading any file and sending it to the model).
+
+Wherever it runs, three things are done for a command: the API keys this
+program uses are removed from its environment, nobody can type into it, and
+it is stopped after a time limit (two minutes unless the model asks for more,
+ten at most) along with everything it started. The status line shows the
+limit while a command runs. The model itself may take as long as it needs,
+provided it is never silent for ten minutes.
 
 ## Voice
 
@@ -644,10 +698,11 @@ are given, such as `sudo`, `bash -c` and `xargs`.
 In a coding task a question about a command has one more answer: any command
 in this task, without asking. It is for leaving a test-and-fix loop to run
 while you are away, where every run is a different command line and no
-pattern would cover them. It lasts until the program stops, is never saved,
+pattern would cover them. It covers commands in the sandbox only, where there
+is one. It lasts until the program stops, is never saved,
 and in the web page is a checkbox at the top of the task that you can also
 set or clear yourself. `ask` and `deny` rules still apply, and so do the
-warnings about secrets. It allows exactly what the paragraph on commands
+warnings about secrets. It allows exactly what the section on the sandbox
 above describes, so use it where that is acceptable.
 
 An approval given while a local model is in use does not carry over to a cloud
@@ -658,7 +713,7 @@ can also write by hand. The assistant cannot read or change that file.
 
     [[rule]]
     decision = "allow"            # allow, ask or deny
-    action = "run"                # read, write, run, click or type
+    action = "run"                # read, write, run, outside, click or type
     match = "git status *"        # a command pattern, a path pattern, or a site
     project = "/home/me/code/x"   # optional: only in this project
     local_only = true             # optional: only with a local model

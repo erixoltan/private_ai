@@ -21,6 +21,7 @@ let waitingCount = 0; // conversations with a permission question open
 let reminderCount = 0; // reminders that have come due and not been dismissed
 let project = ""; // the folder a new coding task works in unless another is chosen
 let projects = []; // folders coding tasks have worked in before
+let sandboxNote = ""; // how a coding task's commands run on this machine
 let codingNext = false; // whether the conversation about to be started is a coding task
 
 async function api(path, options) {
@@ -320,6 +321,7 @@ async function refreshList() {
   providers = state.providers;
   project = state.project;
   projects = state.projects;
+  sandboxNote = state.sandbox || "";
   const list = $("conversations");
   list.replaceChildren();
   for (const c of state.conversations) {
@@ -457,7 +459,8 @@ function codeHint(problem) {
   hint.classList.toggle("problem", Boolean(problem));
   hint.textContent =
     problem ||
-    "Relative paths start in the project folder and commands run there. All of these folders can be read without a question; changes, commands and anything elsewhere still follow your approval rules. What is read goes to the model in use.";
+    "Relative paths start in the project folder and commands run there. All of these folders can be read without a question; changes, commands and anything elsewhere still follow your approval rules. What is read goes to the model in use. " +
+      sandboxNote;
 }
 function drawCodeFolders() {
   const list = $("code-folders");

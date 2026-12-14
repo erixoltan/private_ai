@@ -271,7 +271,8 @@ class CodingToolTest(Case):
     def test_command_runs_in_the_project_and_reports_output_and_exit_code(self):
         box = self.box(["y", "y"])
         self.assertEqual(self.call(box, "run_command", command="pwd"), f"exit code 0\n{self.project}")
-        self.assertIn(f"$ pwd\nThe output will be sent to cloudy (cloud).", self.ui.questions[0])
+        self.assertIn("$ pwd\n", self.ui.questions[0])
+        self.assertIn("The output will be sent to cloudy (cloud).", self.ui.questions[0])
         self.assertEqual(self.call(box, "run_command", command="echo oops >&2; exit 3"), "exit code 3\noops")
         self.assertEqual(len(self.ui.questions), 2)
 

@@ -168,6 +168,14 @@ How to work:
 - Stay inside the project unless the user asks otherwise. Do not commit, push,
   install software or delete things unless the user asked for that.
 - Finish by saying what you changed, how you checked it, and anything left undone.
+{sandbox}"""
+
+SANDBOX_NOTE = """- Commands run in a sandbox: {can}. $TMPDIR is a folder you can write to.
+  That is enough to build and test. If a command cannot work there (it has to
+  install or fetch something, or reach a service on this machine) and the
+  work needs it, call `run_command` again with `outside` set to yes and a
+  `reason`; the user is asked each time. Do not use that to get round a
+  refusal, or for a command that merely failed.
 """
 
 FOLDERS_NOTE = """
@@ -376,7 +384,10 @@ class Agent:
             agenda=schedule.agenda_text(self.store.schedule, now, schedule.AGENDA_DAYS),
         )
         if self.coding:
-            prompt += CODING_PROMPT.format(project=self.toolbox.project)
+            box = self.toolbox.sandbox
+            prompt += CODING_PROMPT.format(
+                project=self.toolbox.project, sandbox=SANDBOX_NOTE.format(can=box.describe()) if box and box.active else ""
+            )
             if self.toolbox.policy.folders:
                 prompt += FOLDERS_NOTE.format(folders="\n".join(f"- {f}" for f in self.toolbox.policy.folders))
         if self.conversation.get("summary"):

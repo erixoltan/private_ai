@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from datetime import datetime
 
-from private_ai import changes, research, schedule, search
+from private_ai import changes, research, sandbox, schedule, search
 from private_ai.approvals import chosen_folder, find_project
 from private_ai.agent import Agent, pick_model, ready
 from private_ai.client import ProviderError, local_models
@@ -270,6 +270,7 @@ class App:
             "project": str(find_project()),  # where a new coding task works unless another folder is chosen
             "projects": self._projects(),
             "trust": self.trust,
+            "sandbox": sandbox.status(),
             "conversations": self._conversation_list(),
         }
 

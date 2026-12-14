@@ -77,6 +77,11 @@ def secret_places_in(folder: Path) -> set[str]:
     return {place.name for place in (*_home(_SECRET_HOME), *_SYSTEM[_SECRET_SYSTEM]) if place.parent == folder}
 
 
+def secret_places() -> list[Path]:
+    """Every well-known place for secrets, whether or not it is there on this machine."""
+    return [*_home(_SECRET_HOME), *_SYSTEM[_SECRET_SYSTEM]]
+
+
 def secret(path: Path) -> str | None:
     """Why this path probably holds secrets, or None. Give a resolved path."""
     if _within(path, _home(_SECRET_HOME)) or _within(path, _SYSTEM[_SECRET_SYSTEM]):

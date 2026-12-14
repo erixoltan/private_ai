@@ -178,6 +178,11 @@ def _banner(agent: Agent) -> None:
         print(f"coding in {policy.project} · trust: {policy.trust} · /rules shows what is allowed without asking")
         if policy.trust == "all":
             print("  Everything is allowed without asking, including any command.")
+        box = agent.toolbox.sandbox
+        if box and box.active:
+            print(f"  commands run in a sandbox: {box.describe()}")
+        elif box:
+            print(f"  commands are NOT confined ({box.why_not}): one that is allowed to run can do anything you can")
         if policy.folders:
             print("  may also read: " + ", ".join(str(f) for f in policy.folders))
 

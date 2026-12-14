@@ -457,6 +457,55 @@ contents of a new file, or the lines that change in an existing one.
 These lists cover well-known locations and cannot be complete. Read the path
 in every question.
 
+### Secrets
+
+What looks like a password, key or token is withheld from the model. Text on
+its way into a conversation (what you type, a file, a command's output, a web
+page) is scanned, and each such value is replaced by a marker:
+
+    db_password = "[REDACTED:assignment]"
+    postgres://bob:[REDACTED:url-credentials]@db/shop
+
+You are told each time ("withheld 1 secret value (assignment) from the
+model"). The conversation is saved with the markers, so a secret cannot reach
+a provider later either, whichever one the conversation is continued with.
+
+* **A file of secrets** (`.env`, a key file and the like, the same names that
+  carry a warning above) is read with every value withheld, whatever it looks
+  like.
+* **The assistant can still edit around a secret.** In an edit, a marker
+  stands for the value the file has there, and the value is kept. A marker is
+  never written into a file in place of a value.
+* **Nothing that looks like a secret leaves in a search, a web address, a
+  research topic or text typed into a web page.** A search query over 200
+  characters is refused too: a query is a few words, not a piece of your work.
+* **Conversations and memory from before** are scanned as well: a saved
+  conversation when it is next continued, your memory and schedule each time
+  they are sent.
+
+This is done the same way for a cloud provider and a local model, with one
+option for a model on this machine, in the config file:
+
+    secrets_to_local_model = true       # the default is false
+
+With it, a local model is shown the real values while it answers the message
+in which they came up, for the rare case where it has to do something with
+one ("log in to the test database with the password in settings.py"). They
+are still saved as markers, so from your next message on the model sees
+markers again, even if you have switched to a cloud provider by then. What
+the model writes during that message is saved with those values replaced, and
+it cannot put one in its memory, your schedule, a search or a web page. A
+value shorter than six characters is never shown, since it could not be
+recognised again reliably. A cloud provider is never shown a secret, whatever
+this is set to.
+
+The scan recognises the usual shapes: private keys, well-known token formats,
+passwords in addresses and on command lines, and values assigned to names
+such as `password`, `secret`, `api_key` or `auth_token`. It misses secrets that
+look like nothing in particular, and now and then it withholds something
+harmless. A command that is allowed to run can still read anything, though
+its output is scanned like everything else.
+
 ### Seeing and undoing what was changed
 
     /diff [FILE]                       # what the assistant changed in this conversation

@@ -72,7 +72,7 @@ from pathlib import Path
 from typing import Protocol
 
 from private_ai import browser as browser_module
-from private_ai import changes
+from private_ai import changes, redact
 from private_ai import research, schedule, search, sensitive
 from private_ai.approvals import Policy, find_project
 from private_ai.client import ProviderError
@@ -87,6 +87,9 @@ MAX_PREVIEW_LINE_CHARS = 300
 MAX_DIFF_CHARS = 500_000  # larger files are not compared; the new contents are shown instead
 MAX_PAGE_CHARS = 24_000  # of one web page shown to the model; the whole page is saved locally
 MAX_SEARCHES_PER_MESSAGE = 6
+MAX_QUERY_CHARS = 200  # a search query is a few words, not a piece of the user's work
+# Tools that write what the model gives them into the assistant's own records, which every later conversation is shown.
+KEEPING_TOOLS = ("remember", "schedule_add", "schedule_change")
 MAX_PAGES_PER_MESSAGE = 8
 MAX_REPORT_CHARS = 16_000
 MAX_FOUND = 200  # files listed by find_files
@@ -437,6 +440,8 @@ class Toolbox:
         self.known_urls: set[str] = set()  # addresses from the user or from results; safe to fetch unasked
         self.searches = self.pages = 0  # used so far for the current message
         self.turn = time.time()  # names the message being answered, for undoing its file changes together
+        self.secrets = redact.Redactor()  # what is withheld from the model in this conversation
+        self.from_secret_file = False  # whether the last result was a file that holds secrets by its name
         self.model: str | None = None  # set by the agent; the researcher uses the same model
         # An interface that can run research in the background sets this; it is
         # given the topic and returns at once. Otherwise research runs right here.
@@ -460,8 +465,12 @@ class Toolbox:
         if handler is None:
             return f"Error: unknown tool '{name}'."
         self.ui.status(f"using {name}")
+        self.from_secret_file = False
+        given = {k: str(v) for k, v in args.items()}
+        if name in KEEPING_TOOLS:
+            given = {k: self.secrets.scrub(v)[0] for k, v in given.items()}
         try:
-            return handler(**{k: str(v) for k, v in args.items()})
+            return handler(**given)
         except ToolError as e:
             return f"Error: {e}"
         except TypeError:
@@ -472,6 +481,15 @@ class Toolbox:
             return f"Error: {e.strerror or e}"
 
     # ---- memory ----
+
+    def _leaves_clean(self, text: str, what: str) -> None:
+        """Refuse to send out of this machine anything that looks like a secret."""
+        kind = self.secrets.found_in(text)
+        if kind:
+            raise ToolError(
+                f"not sent: the {what} holds what looks like a secret ({kind}), and nothing like that is sent to a "
+                "search service or a web site. Leave it out, or tell the user what you needed it for."
+            )
 
     def _remember(self, fact: str) -> str:
         self.store.remember(fact)
@@ -542,6 +560,9 @@ class Toolbox:
         query = " ".join(query.split())
         if not query:
             raise ToolError("the query is empty.")
+        if len(query) > MAX_QUERY_CHARS:
+            raise ToolError(f"not sent: a search query is a few words, and this one is over {MAX_QUERY_CHARS} characters.")
+        self._leaves_clean(query, "query")
         if self.searches >= MAX_SEARCHES_PER_MESSAGE:
             limit = MAX_SEARCHES_PER_MESSAGE
             raise ToolError(f"the limit of {limit} searches per message is reached; answer with what you have.")
@@ -598,6 +619,7 @@ class Toolbox:
 
     def _fetch_page(self, url: str, browser: str = "") -> str:
         url = url.strip()
+        self._leaves_clean(url, "address")
         self._approve_address(url)
         try:
             if browser.strip().lower() in ("yes", "true", "1"):
@@ -696,6 +718,7 @@ class Toolbox:
     def _browser_open(self, url: str) -> str:
         url = url.strip()
         browser = self._browser()
+        self._leaves_clean(url, "address")
         self._approve_address(url)
         self.ui.status(f"opening in the browser: {url[:120]}")
         view = browser.open(self, url)
@@ -731,6 +754,7 @@ class Toolbox:
         return self._view_text(after)
 
     def _browser_type(self, number: str, text: str, enter: str = "") -> str:
+        self._leaves_clean(text, "text to type")
         browser = self._browser()
         view = browser.page(self)
         item = view.item(number)
@@ -760,6 +784,7 @@ class Toolbox:
         topic = " ".join(topic.split())
         if not topic or not self.model:
             raise ToolError("research needs a topic.")
+        self._leaves_clean(topic, "topic")
         backend = search.current()
         answer = self.ui.ask(
             f"Start research on this topic?\n  {topic}\n{research.describe(backend)}", {"y": "yes", "n": "no"}
@@ -875,6 +900,7 @@ class Toolbox:
         if not target.is_file():
             raise ToolError(f"{target} is not a file.{self._meant(path)}")
         self._approve_read(target, "read")
+        self.from_secret_file = bool(sensitive.secret(target))
         data = target.read_bytes()
         if b"\0" in data[:4096]:
             raise ToolError("that is a binary file; only text files can be read.")
@@ -1011,6 +1037,13 @@ class Toolbox:
             raise ToolError("that folder holds the assistant's own data and cannot be written with this tool.")
         if target.is_dir():
             raise ToolError(f"{target} is a folder.")
+        # A marker stands for a value the model was not shown. Written into a file it would replace the real one.
+        if len(redact.markers(content)) > len(redact.markers(changes.read(target)[1] or "")):
+            raise ToolError(
+                "that text contains a [REDACTED:...] marker, which stands for a secret value you were not shown; "
+                "writing it would destroy the real value. To change text around one, use edit_file and keep the "
+                "marker in both old_text and new_text: the file's own value is kept. Otherwise tell the user."
+            )
         action = "REPLACE the existing file" if target.exists() else "create the new file"
         self._permit(
             "write",
@@ -1046,6 +1079,18 @@ class Toolbox:
         self._approve_read(target, "read")
         if count > 1:
             raise ToolError(f"old_text appears {count} times. Include more of the surrounding lines so it is unique.")
+        # Around a value the model was not shown: each marker in old_text stands for
+        # what the file has there, and the same marker in new_text keeps it.
+        around = redact.loosely(old_text)
+        found = list(around.finditer(current)) if around else []
+        if len(found) > 1:
+            raise ToolError(f"old_text appears {len(found)} times, whatever the withheld values are. Include more of the surrounding lines.")
+        if found:
+            filled = redact.fill(new_text, list(found[0].groups()))
+            if filled is None:
+                raise ToolError("new_text has more [REDACTED:...] markers than old_text, and each can only stand for a value that old_text covers.")
+            self._change(target, current[: found[0].start()] + filled + current[found[0].end() :])
+            return "Edited. (Each marker stood for the value in the file, which was kept as it is.)"
         # Models often get the spacing slightly wrong. If the text is there once
         # apart from spacing, that is the place meant; the user still sees the change.
         loose = _loosely(old_text)

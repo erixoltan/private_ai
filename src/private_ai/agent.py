@@ -13,7 +13,7 @@ from pathlib import Path
 
 from datetime import datetime
 
-from private_ai import identity, schedule
+from private_ai import identity, redact, schedule
 from private_ai.client import ProviderError, chat, chat_stream, check_model, context_window, local_models, reply_room
 from private_ai.providers import Provider, config_path
 from private_ai.store import Store
@@ -201,6 +201,21 @@ MAX_CALL_RETRIES = 2
 STUCK_AFTER = 6
 STUCK = "[Stopped here: the last {n} tool calls failed or repeated earlier ones, so the work was not getting anywhere.]"
 
+SECRETS_NOTE = """
+Secret values (passwords, keys, tokens) in what you read are withheld from you
+and appear as [REDACTED:...] markers. Do not try to recover them. Never write
+a marker into a file or a command as if it were the value; to change text
+around one with `edit_file`, keep the marker in both old_text and new_text and
+the file's own value is kept. If the work needs the value itself, tell the user.
+"""
+SECRETS_SHOWN_NOTE = """
+Secret values (passwords, keys, tokens) in what you read are shown to you only
+while you answer the message in which they came up. Afterwards they appear as
+[REDACTED:...] markers, so finish what needs a value now. Never put one in a
+search, a web address, a web page, your memory or the schedule; those are
+refused. Never write a marker into a file or a command as if it were the value.
+"""
+
 UNDONE_NOTE = """
 Since your last reply the user undid your changes to these files, which are
 again as they were before you changed them:
@@ -312,6 +327,17 @@ class Agent:
         self._use_folders()
         self.toolbox.conversation_id = self.conversation["id"]
         self.partial = False  # whether the last send() was cut off after saving some of its work
+        # Whether secrets are shown to the model while it answers the message they came up in
+        # (a local model, and the user's choice), and those messages as it is shown them. See redact.py.
+        self._reveal = False
+        self._shown: dict[int, dict] = {}
+        if not self.conversation.get("redacted"):
+            # Saved before secrets were withheld: withhold them now, before any provider is sent it again.
+            for m in self.conversation["messages"]:
+                if m["role"] in ("user", "tool") and isinstance(m.get("content"), str):
+                    m["content"] = self.toolbox.secrets.scrub(m["content"])[0]
+            self.conversation["title"] = self.toolbox.secrets.scrub(self.conversation.get("title") or "")[0]
+            self.conversation["redacted"] = True
         if self.conversation["messages"] and self.conversation["messages"][-1]["role"] == "tool":
             # The program ended in the middle of a reply; close it so the history is one a model accepts.
             self.conversation["messages"].append({"role": "assistant", "content": INTERRUPTED})
@@ -359,6 +385,8 @@ class Agent:
             prompt += UNDONE_NOTE.format(files="\n".join(f"- {f}" for f in self.conversation["undone"]))
         if self.note:
             prompt += f"\nFor this message:\n{self.note}\n"
+        # Memory and the schedule are the user's words too, and older than this conversation.
+        prompt = self.toolbox.secrets.scrub(prompt)[0] + (SECRETS_SHOWN_NOTE if self._reveal else SECRETS_NOTE)
         return {"role": "system", "content": prompt}
 
     # ---- long conversations ----
@@ -490,6 +518,38 @@ class Agent:
                 f"not sent. Switch back to {last} to carry on here, or start a new conversation to use {name}."
             )
 
+    def _take(self, message: dict, secret_file: bool = False) -> None:
+        """Add to the conversation what was just said or read, with the secrets
+        in it withheld. That is the form it is saved in and sent in from now
+        on. Only a local model the user has allowed to is shown the real
+        thing, and only until this message has been answered."""
+        secrets = self.toolbox.secrets
+        stored = dict(message)
+        if message["role"] == "assistant":
+            # What the model wrote can only hold a secret it was shown.
+            for key in ("content", "thinking"):
+                if stored.get(key):
+                    stored[key] = secrets.hide_revealed(stored[key])
+            if stored.get("tool_calls"):
+                stored["tool_calls"] = [
+                    {**call, "function": {**call["function"], "arguments": secrets.hide_revealed(call["function"]["arguments"])}}
+                    for call in stored["tool_calls"]
+                ]
+        else:
+            stored["content"], kinds, values = secrets.scrub(message["content"], secret_file)
+            if kinds:
+                found = f"{len(kinds)} secret value{'s' if len(kinds) > 1 else ''} ({', '.join(sorted(set(kinds)))})"
+                # One too short to be found again wherever the model repeats it is not shown at all.
+                if self._reveal and all(len(v) >= redact.MIN_LITERAL for v in values):
+                    secrets.reveal(values)
+                    self.ui.notice(f"{found} shown to the local model for this message only, and saved as withheld")
+                else:
+                    message = stored
+                    self.ui.notice(f"withheld {found} from the model")
+        if self._reveal and stored != message:
+            self._shown[id(stored)] = message
+        self.conversation["messages"].append(stored)
+
     def send(self, text: str) -> None:
         """Handle one user message: stream the reply, running tools as the model asks.
 
@@ -499,7 +559,8 @@ class Agent:
         messages = self.conversation["messages"]
         self._confirm_provider()
         kept = len(messages)  # how much of the conversation survives if this is cut off
-        messages.append({"role": "user", "content": text})
+        self._reveal, self._shown = self.provider.is_local and redact.reveal_to_local(), {}
+        self._take({"role": "user", "content": text})
         self.toolbox.new_message(text)
         self.toolbox.model = self.model
         self._use_folders()
@@ -516,7 +577,8 @@ class Agent:
         try:
             for _ in range(rounds):
                 self._compact_if_needed()
-                reply = self._complete([self._system_message(), *self._visible(), *again])
+                seen = [self._shown.get(id(m), m) for m in self._visible()]
+                reply = self._complete([self._system_message(), *seen, *again])
                 again = []
                 cut = reply.pop("finish_reason", None) == "length"
                 calls = reply.get("tool_calls")
@@ -549,7 +611,7 @@ class Agent:
                         continue
                     if not said:
                         self.ui.notice("the model gave an empty reply again; say continue, or try another model")
-                messages.append(reply)
+                self._take(reply)
                 if not calls:
                     break
                 for call in calls:
@@ -573,7 +635,7 @@ class Agent:
                             failed.clear()
                             bad = bad + 1 if answers.get(same) == result else 0
                         answers[same] = result
-                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                    self._take({"role": "tool", "tool_call_id": call["id"], "content": result}, self.toolbox.from_secret_file)
                 if bad >= STUCK_AFTER:
                     self.ui.notice(
                         f"stopped: the last {bad} tool calls failed or repeated earlier ones, so the model seems to be "
@@ -593,6 +655,8 @@ class Agent:
                 messages.append({"role": "assistant", "content": INTERRUPTED})
                 self.store.save(self.conversation)
             raise
+        finally:
+            self._shown = {}  # the message is answered: nothing is shown as it was any more
         self.partial = False
         self.conversation.pop("undone", None)  # the model has now been told
         self.store.save(self.conversation)

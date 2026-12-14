@@ -190,6 +190,41 @@ class WebTest(unittest.TestCase):
         ])
         self.assertEqual(FakeModel.requests[-1]["messages"][-1]["content"], "plum")
 
+    def answer_next(self, cid, answer):
+        self.wait_for(lambda: any(e["type"] == "ask" for e in list(self.app.turns[cid].events)[self.asked:]))
+        events = list(self.app.turns[cid].events)
+        index = next(i for i in range(self.asked, len(events)) if events[i]["type"] == "ask")
+        self.asked = index + 1
+        self.get_json(f"/api/conversations/{cid}/answer", method="POST", body={"id": events[index]["id"], "answer": answer})
+
+    def test_file_changes_are_listed_and_undone_and_a_reason_for_no_reaches_the_model(self):
+        self.asked = 0
+        target, other = self.dir / "a.txt", self.dir / "b.txt"
+        target.write_text("old\n")
+        FakeModel.script = [
+            ("write_file", {"path": str(target), "content": "new\n"}),
+            ("write_file", {"path": str(other), "content": "x"}),
+            "Done.",
+        ]
+        cid = self.chat("write them")
+        self.answer_next(cid, "y")
+        self.answer_next(cid, "leave b.txt out of it")
+        self.wait_for(lambda: not self.app._running(cid))
+        self.assertIn("They said: leave b.txt out of it", FakeModel.requests[-1]["messages"][-1]["content"])
+        self.assertFalse(other.exists())
+        self.assertEqual(self.get_json(f"/api/conversations/{cid}")[1]["changes"], 1)
+
+        _, data = self.get_json(f"/api/conversations/{cid}/changes")
+        self.assertEqual([(f["path"], f["state"]) for f in data["files"]], [(str(target), "changed")])
+        self.assertEqual([i["path"] for i in data["undo"]["restore"]], [str(target)])
+        self.assertEqual(target.read_text(), "new\n")  # looking changes nothing
+
+        status, data = self.get_json(f"/api/conversations/{cid}/undo", method="POST", body={})
+        self.assertEqual((status, target.read_text()), (200, "old\n"))
+        self.assertEqual(([i["path"] for i in data["undone"]["restore"]], data["files"]), ([str(target)], []))
+        self.assertEqual(self.store.load(cid)["undone"], [str(target)])
+        self.assertEqual(self.get_json(f"/api/conversations/{cid}")[1]["changes"], 0)
+
     def chat_status(self, text, cid):
         return self.get_json("/api/chat", method="POST", body={"conversation_id": cid, "provider": "fake", "text": text})[0]
 

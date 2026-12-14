@@ -196,6 +196,19 @@ CUT_NOTE = (
 CUT_OFF = "[This reply was cut off at a limit on its length. The tool calls in it were not run.]"
 MAX_CALL_RETRIES = 2
 
+# A model that is stuck makes the same failing call over and over, or the same
+# call with the same answer. Left alone it does so for a hundred rounds.
+STUCK_AFTER = 6
+STUCK = "[Stopped here: the last {n} tool calls failed or repeated earlier ones, so the work was not getting anywhere.]"
+
+UNDONE_NOTE = """
+Since your last reply the user undid your changes to these files, which are
+again as they were before you changed them:
+{files}
+Read a file again before you edit it, and do not make those changes again
+unless asked.
+"""
+
 SUMMARY_NOTE = """
 This conversation is long. Its earlier part is no longer shown to you; these
 are your notes on it:
@@ -342,6 +355,8 @@ class Agent:
                 prompt += FOLDERS_NOTE.format(folders="\n".join(f"- {f}" for f in self.toolbox.policy.folders))
         if self.conversation.get("summary"):
             prompt += SUMMARY_NOTE.format(summary=self.conversation["summary"])
+        if self.conversation.get("undone"):
+            prompt += UNDONE_NOTE.format(files="\n".join(f"- {f}" for f in self.conversation["undone"]))
         if self.note:
             prompt += f"\nFor this message:\n{self.note}\n"
         return {"role": "system", "content": prompt}
@@ -495,6 +510,9 @@ class Agent:
         rounds = MAX_CODING_ROUNDS if self.coding else MAX_TOOL_ROUNDS
         # A reply that wrote a tool call as text, or was empty, is shown back to the model and not kept.
         retries, again = 0, []
+        failed: dict[tuple, str] = {}  # calls that failed, with nothing having worked since to change the answer
+        answers: dict[tuple, str] = {}  # every call made for this message, and what came back
+        bad = 0  # calls in a row that failed or told the model nothing new
         try:
             for _ in range(rounds):
                 self._compact_if_needed()
@@ -535,8 +553,34 @@ class Agent:
                 if not calls:
                     break
                 for call in calls:
-                    result = self.toolbox.run(call["function"]["name"], call["function"]["arguments"])
+                    same = (call["function"]["name"], call["function"]["arguments"])
+                    if bad >= STUCK_AFTER:
+                        result = "Not run: the work was stopped."
+                    elif same in failed:
+                        # The user is not asked again for what they refused, nor the same mistake made twice.
+                        bad += 1
+                        self.ui.notice(f"{same[0]}: the same call as one that just failed; not run again")
+                        result = (
+                            "Error: not run again. This exact call failed a moment ago and nothing has changed since. "
+                            f"It failed with:\n{failed[same]}\nDo something different, or tell the user what is in the way."
+                        )
+                    else:
+                        result = self.toolbox.run(*same)
+                        if result.startswith("Error:"):
+                            failed[same] = result
+                            bad += 1
+                        else:
+                            failed.clear()
+                            bad = bad + 1 if answers.get(same) == result else 0
+                        answers[same] = result
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                if bad >= STUCK_AFTER:
+                    self.ui.notice(
+                        f"stopped: the last {bad} tool calls failed or repeated earlier ones, so the model seems to be "
+                        "stuck. Tell it what to do differently, or say continue"
+                    )
+                    messages.append({"role": "assistant", "content": STUCK.format(n=bad)})
+                    break
                 kept, self.partial = len(messages), True
                 self.store.save(self.conversation)
             else:
@@ -550,6 +594,7 @@ class Agent:
                 self.store.save(self.conversation)
             raise
         self.partial = False
+        self.conversation.pop("undone", None)  # the model has now been told
         self.store.save(self.conversation)
         self.ui.status("finishing")
         self._describe()

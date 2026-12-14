@@ -457,6 +457,29 @@ contents of a new file, or the lines that change in an existing one.
 These lists cover well-known locations and cannot be complete. Read the path
 in every question.
 
+### Seeing and undoing what was changed
+
+    /diff [FILE]                       # what the assistant changed in this conversation
+    /undo                              # put back the files your last request changed
+
+`/diff` shows each file the assistant wrote or edited in the conversation, as
+it was before the first change against what is there now. `/undo` puts back
+the files changed by the last request that changed any. It shows what it will
+restore and asks first. Typed again, it goes back one request further. In the
+web page both are under "File changes", beside the conversation's title, which
+appears once something has been changed.
+
+* Only files changed with the assistant's own write and edit tools are on
+  record. What a command changed is not: use `git diff` and `git checkout`.
+* A file that has changed again since the assistant wrote it, by a command or
+  in your editor, is left alone, and you are told.
+* Undo restores file contents and nothing else a request did.
+* The assistant is told which files went back, with your next message.
+* The originals are kept in `~/.local/share/private_ai/changes/`, readable
+  only by you, so undo still works after a restart. They are never sent to a
+  model, and go when the conversation is deleted. A binary file, or one over
+  500,000 characters, is listed without its original and cannot be put back.
+
 ## Coding
 
     cd your/project
@@ -489,6 +512,12 @@ big to get through (200,000 files or 20 seconds) and says so, rather than
 keeping you waiting. It can take up to 100 rounds of tool
 use for one message. The conversation is saved after every round, so work that
 is stopped, fails or is cut off keeps what was done up to then.
+
+A model can get stuck, making the same failing call again and again. A call
+identical to one that has just failed is not run again (so you are not asked
+twice for what you refused), and after six calls in a row that failed or only
+repeated an earlier one, the work stops and says so. This applies in every
+conversation, not only coding.
 
 **A command is not confined.** Once it is allowed to run it can do anything
 you can do: read any file, use the network, delete things. Approving commands
@@ -549,6 +578,11 @@ ways:
     p) yes, always in this project
     g) yes, always, everywhere
     n) no
+
+Instead of choosing, you can say what to do instead ("use the test database",
+"put it in docs/"). That is a no, and the assistant is given your words, so it
+does not have to guess why. In the web page there is a box for it under the
+answers.
 
 The wider answers cover more than the one request, and the question says what:
 any file in a folder, commands of a kind, such as `git status *`, or clicks

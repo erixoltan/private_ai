@@ -35,7 +35,8 @@
     <p id="policy"></p>
     <p id="search-policy"></p>
   </header>
-  <div id="title-bar"><span id="title-emoji"></span><h1 id="title"></h1></div>
+  <div id="title-bar"><span id="title-emoji"></span><h1 id="title"></h1>
+    <button id="changes-open" type="button" class="quiet" hidden>File changes</button></div>
   <section id="code-setup" hidden>
     <label for="code-project">Project folder</label>
     <input id="code-project" list="folder-options" autocomplete="off" spellcheck="false">
@@ -64,6 +65,14 @@
     <button id="stop" type="button" hidden>Stop</button>
   </form>
 </main>
+<dialog id="changes">
+  <h2>Files changed in this conversation</h2>
+  <p class="hint">Each file as it was before the assistant first changed it here, against what is there now. Only
+    what it wrote or edited itself is on record; for what a command changed, use git.</p>
+  <div id="changes-files"></div>
+  <div id="changes-undo"></div>
+  <button id="changes-close" type="button">Close</button>
+</dialog>
 <dialog id="memory">
   <h2>What is remembered about you</h2>
   <p class="hint">Given to the model at the start of every conversation.</p>

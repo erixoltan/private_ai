@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from datetime import datetime
 
-from private_ai import research, schedule, search
+from private_ai import changes, research, schedule, search
 from private_ai.approvals import chosen_folder, find_project
 from private_ai.agent import Agent, pick_model, ready
 from private_ai.client import ProviderError, local_models
@@ -313,6 +313,24 @@ class App:
             self.store.save(conversation)
         return {"folders": conversation["folders"]}
 
+    def file_changes(self, conversation_id: str, undo: bool = False) -> dict:
+        """What the conversation changed in the user's files and what undoing
+        its last request would put back; with undo, after doing that. The
+        page shows the plan first, so pressing its button is the approval."""
+        with self.lock:
+            if undo and self._running(conversation_id):
+                raise ApiError(409, "wait until this conversation has finished answering")
+            try:
+                conversation = self.store.load(conversation_id)
+            except (OSError, ValueError):
+                raise ApiError(404, "no such conversation") from None
+            undone = None
+            if undo:
+                undone = changes.undo(self.store, conversation_id)
+                changes.note_undone(self.store, conversation, undone)
+            entries = self.store.load_changes(conversation_id)
+        return {"files": changes.files(entries), "undo": changes.plan(entries), "undone": undone}
+
     def free_commands(self, conversation_id: str) -> bool:
         """Whether this coding task may run any command without asking."""
         agent = self.agents.get(conversation_id)
@@ -558,6 +576,7 @@ class App:
             "project": conv.get("project") if conv.get("mode") == "code" else None,
             "folders": conv.get("folders", []) if conv.get("mode") == "code" else [],
             "free_commands": self.free_commands(conv["id"]),
+            "changes": len({entry["path"] for entry in self.store.load_changes(conv["id"])}),
             "blocks": _display(messages, conv.get("summary_upto", 0)),
             "running": bool(turn),
             "pending": turn.user_text if turn else None,
@@ -779,7 +798,7 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self, method: str, path: str, query: dict) -> None:
         app = self.app
         static = "index.html" if path == "/" else path.lstrip("/")
-        conv = re.fullmatch(r"/api/conversations/([\w-]+)(/events|/answer|/stop|/move|/folders|/commands)?", path)
+        conv = re.fullmatch(r"/api/conversations/([\w-]+)(/events|/answer|/stop|/move|/folders|/commands|/changes|/undo)?", path)
         job = re.fullmatch(r"/api/research/([\w-]+)(/stop)?", path)
 
         if method == "GET" and static in STATIC_TYPES:
@@ -850,6 +869,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(app.move(conv[1], number, target))
         elif conv and method == "POST" and conv[2] == "/folders":
             self._json(app.set_folders(conv[1], self._body().get("folders")))
+        elif conv and method == "GET" and conv[2] == "/changes":
+            self._json(app.file_changes(conv[1]))
+        elif conv and method == "POST" and conv[2] == "/undo":
+            self._json(app.file_changes(conv[1], undo=True))
         elif conv and method == "POST" and conv[2] == "/commands":
             self._json(app.set_free_commands(conv[1], self._body().get("free") is True))
         elif conv and method == "POST" and conv[2] == "/stop":

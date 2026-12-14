@@ -10,7 +10,7 @@ import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
-from private_ai import research, schedule, search
+from private_ai import changes, research, schedule, search
 from private_ai.agent import Agent, pick_model, ready
 from private_ai.approvals import chosen_folder
 from private_ai.client import ProviderError
@@ -40,6 +40,8 @@ HELP = """\
 /research plan N     print the plan (outline and reasoning) behind report N
 /research TOPIC      research a topic on the web and save a report
 /rules               show the approval rules in force here
+/diff [FILE]         show what the assistant changed in your files in this conversation
+/undo                put back the files your last request changed (again: the one before)
 /read [FOLDER]       coding: show the folders that may be read besides the project, or add one
 /read not FOLDER     ... or take one away
 /quit                leave (Ctrl-D also works)"""
@@ -154,11 +156,13 @@ class TerminalUI:
             print(f"  {key}) {label}")
         while True:
             try:
-                answer = input(f"[{'/'.join(choices)}] ").strip().lower()
+                answer = input(f"[{'/'.join(choices)}, or say what to do instead] ").strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 return "n"
-            if answer in choices:
+            if answer.lower() in choices:
+                return answer.lower()
+            if len(answer) > 2:  # words, not a slip of the finger: that is a no, with a reason
                 return answer
 
 
@@ -228,6 +232,45 @@ def _rules(agent: Agent) -> None:
     print("\n".join(f"  {r.describe()}  [{r.source}]" for r in rules) or "  (no rules: everything is asked)")
     if policy.problem:
         print(f"warning: {policy.problem}")
+
+
+def _show_change(item: dict) -> None:
+    print(f"{item['path']}  ({item['state']})")
+    if item["diff"]:
+        print("\n".join("  " + line for line in item["diff"].splitlines()))
+
+
+def _diff(agent: Agent, name: str) -> None:
+    entries = agent.store.load_changes(agent.conversation["id"])
+    only = str((agent.toolbox.cwd / Path(name).expanduser()).resolve()) if name else None
+    found = changes.files(entries, only)
+    for item in found:
+        _show_change(item)
+    if not found:
+        print("No differences." if entries else "No file has been changed with write_file or edit_file in this conversation.")
+    print("(What commands changed is not recorded here; see git diff.)")
+
+
+def _undo(agent: Agent, ui: TerminalUI) -> None:
+    conversation = agent.conversation
+    todo = changes.plan(agent.store.load_changes(conversation["id"]))
+    if todo["turn"] is None:
+        print("Nothing to undo: no file changed with write_file or edit_file is on record. For what commands changed, use git.")
+        return
+    for item in todo["skipped"]:
+        print(f"Left alone: {item['path']}: {item['why']}.")
+    for item in todo["restore"]:
+        _show_change(item)
+    if todo["restore"]:
+        names = ", ".join(item["path"] for item in todo["restore"])
+        if ui.ask(f"Undo what that request changed in {names}?", {"y": "yes", "n": "no"}) != "y":
+            print("Nothing undone.")
+            return
+    done = changes.undo(agent.store, conversation["id"])
+    changes.note_undone(agent.store, conversation, done)
+    for item in done["skipped"][len(todo["skipped"]):]:
+        print(f"Left alone: {item['path']}: {item['why']}.")
+    print("Undone: " + ", ".join(i["path"] for i in done["restore"]) if done["restore"] else "Nothing could be undone for that request.")
 
 
 def run_chat(
@@ -379,6 +422,10 @@ def run_chat(
                             continue
                         print("\n" + job["report"] if job["status"] == "done" else f"error: {job.get('error') or job['status']}")
                         print(ui._dim("(saved; the assistant can use it in any conversation)"))
+                elif command == "/diff":
+                    _diff(agent, arg)
+                elif command == "/undo":
+                    _undo(agent, ui)
                 elif command == "/rules":
                     _rules(agent)
                 elif command == "/read":

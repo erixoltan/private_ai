@@ -394,6 +394,101 @@ class AgentTest(unittest.TestCase):
         self.agent(home, first.conversation).send("now at home")
         self.assertEqual(home.questions, [])
 
+    # ---- a model that is stuck ----
+
+    def test_a_call_that_just_failed_is_not_run_again_and_a_stuck_model_is_stopped(self):
+        missing = ("read_file", {"path": str(self.dir / "nothing.txt")})
+        FakeModel.script = [missing] * 6 + ["never said"]
+        ui = FakeUI()
+        agent = self.agent(ui)
+        agent.send("read it")
+        messages = self.store.load(agent.conversation["id"])["messages"]
+        results = [m["content"] for m in messages if m["role"] == "tool"]
+        self.assertEqual(len(results), 6)
+        self.assertIn("is not a file", results[0])
+        self.assertTrue(all("not run again" in r and "is not a file" in r for r in results[1:]))
+        self.assertIn("Stopped here", messages[-1]["content"])
+        self.assertEqual(FakeModel.script, ["never said"])
+        self.assertTrue(any("stuck" in n for n in ui.notices))
+
+    def test_a_failed_call_may_be_made_again_once_something_else_has_worked(self):
+        target = self.dir / "late.txt"
+        read = ("read_file", {"path": str(target)})
+        FakeModel.script = [read, ("write_file", {"path": str(target), "content": "now"}), read, "ok"]
+        agent = self.agent(FakeUI(answers=["y", "y"]))
+        agent.send("read, write, read")
+        results = [m["content"] for m in self.store.load(agent.conversation["id"])["messages"] if m["role"] == "tool"]
+        self.assertEqual(results[-1], "now")
+
+    # ---- saying no with a reason ----
+
+    def test_what_the_user_says_instead_of_yes_reaches_the_model(self):
+        FakeModel.script = [("write_file", {"path": str(self.dir / "a.txt"), "content": "x"}), "ok"]
+        agent = self.agent(FakeUI(answers=["put it in b.txt instead"]))
+        agent.send("write it")
+        result = next(m["content"] for m in self.store.load(agent.conversation["id"])["messages"] if m["role"] == "tool")
+        self.assertIn("did not allow this. They said: put it in b.txt instead", result)
+        self.assertFalse((self.dir / "a.txt").exists())
+
+    # ---- undoing what was written ----
+
+    def test_changes_are_shown_and_undone_one_request_at_a_time(self):
+        from private_ai import changes
+
+        old, new = self.dir / "old.txt", self.dir / "new.txt"
+        old.write_text("one\ntwo\n")
+        FakeModel.script = [
+            ("write_file", {"path": str(old), "content": "one\n2\n"}),
+            ("write_file", {"path": str(new), "content": "fresh\n"}),
+            "done",
+            ("write_file", {"path": str(old), "content": "1\n2\n"}),
+            "done again",
+            "noted",
+        ]
+        agent = self.agent(FakeUI(answers=["y", "y", "y"]))
+        agent.send("first")
+        agent.send("second")
+        cid = agent.conversation["id"]
+        shown = {f["path"]: f for f in changes.files(self.store.load_changes(cid))}
+        self.assertEqual(shown[str(new)]["state"], "created")
+        self.assertIn("-one", shown[str(old)]["diff"])
+        self.assertIn("+2", shown[str(old)]["diff"])
+
+        done = changes.undo(self.store, cid)  # the second request only
+        changes.note_undone(self.store, agent.conversation, done)
+        self.assertEqual(old.read_text(), "one\n2\n")
+        self.assertTrue(new.exists())
+        agent.send("what happened?")
+        self.assertIn(str(old), FakeModel.requests[-1]["messages"][0]["content"])
+        self.assertNotIn("undone", self.store.load(cid))
+
+        changes.undo(self.store, cid)  # and now the first
+        self.assertEqual(old.read_text(), "one\ntwo\n")
+        self.assertFalse(new.exists())
+        self.assertEqual(self.store.load_changes(cid), [])
+        self.assertIsNone(changes.plan([])["turn"])
+
+    def test_undo_leaves_alone_a_file_changed_again_since(self):
+        from private_ai import changes
+
+        target = self.dir / "mine.txt"
+        target.write_text("before\n")
+        FakeModel.script = [("write_file", {"path": str(target), "content": "after\n"}), "done"]
+        agent = self.agent(FakeUI(answers=["y"]))
+        agent.send("write")
+        target.write_text("my own edit\n")
+        done = changes.undo(self.store, agent.conversation["id"])
+        self.assertEqual((done["restore"], len(done["skipped"])), ([], 1))
+        self.assertEqual(target.read_text(), "my own edit\n")
+
+    def test_deleting_a_conversation_deletes_its_record_of_changes(self):
+        FakeModel.script = [("write_file", {"path": str(self.dir / "a.txt"), "content": "x"}), "done"]
+        agent = self.agent(FakeUI(answers=["y"]))
+        agent.send("write")
+        self.assertTrue(self.store.load_changes(agent.conversation["id"]))
+        self.store.delete(agent.conversation["id"])
+        self.assertEqual(list(self.store.changes.iterdir()), [])
+
     def test_model_without_tool_support_falls_back_to_plain_chat(self):
         FakeModel.script = [400, "plain answer"]
         ui = FakeUI()

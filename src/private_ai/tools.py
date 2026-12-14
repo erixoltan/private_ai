@@ -72,6 +72,7 @@ from pathlib import Path
 from typing import Protocol
 
 from private_ai import browser as browser_module
+from private_ai import changes
 from private_ai import research, schedule, search, sensitive
 from private_ai.approvals import Policy, find_project
 from private_ai.client import ProviderError
@@ -117,7 +118,9 @@ class UI(Protocol):
 
     def status(self, doing: str) -> None: ...  # what is going on right now; replaces the last one
 
-    def ask(self, question: str, choices: dict[str, str]) -> str: ...  # returns a key of choices
+    # Returns a key of choices, or what the user said instead of choosing: that
+    # means no, and where it refuses something the model asked for, the model is told it.
+    def ask(self, question: str, choices: dict[str, str]) -> str: ...
 
 
 def _tool(name: str, description: str, optional: tuple[str, ...] = (), **params: str) -> dict:
@@ -374,6 +377,14 @@ def _closest(wanted: str, text: str) -> str:
     return f" The closest text, at line {at + 1}, is shown below. Copy old_text from the file exactly.\n{shown}"
 
 
+def refusal(answer: str, denied: str = DENIED) -> str:
+    """What the model is told when the user said no: with their own words, if they gave any."""
+    said = " ".join(answer.split())
+    if len(said) < 3 or said.lower() in ("no", "nope", "no."):
+        return denied
+    return f"{denied} They said: {said[:1000]}"
+
+
 class Stopped(Exception):
     """The user stopped the work from outside."""
 
@@ -425,6 +436,7 @@ class Toolbox:
         self.reader_approved = False
         self.known_urls: set[str] = set()  # addresses from the user or from results; safe to fetch unasked
         self.searches = self.pages = 0  # used so far for the current message
+        self.turn = time.time()  # names the message being answered, for undoing its file changes together
         self.model: str | None = None  # set by the agent; the researcher uses the same model
         # An interface that can run research in the background sets this; it is
         # given the topic and returns at once. Otherwise research runs right here.
@@ -433,6 +445,7 @@ class Toolbox:
     def new_message(self, text: str) -> None:
         """Called with each thing the user says, before the model answers."""
         self.searches = self.pages = 0
+        self.turn = time.time()
         self.known_urls |= urls_in(text)
 
     def run(self, name: str, arguments: str) -> str:
@@ -541,7 +554,7 @@ class Toolbox:
             if answer == "a":
                 self.search_approved.add(backend.name)
             elif answer != "y":
-                raise ToolError("the user did not allow this search.")
+                raise ToolError(refusal(answer, "the user did not allow this search."))
         self.searches += 1
         results = search.search(backend, query)
         self.ui.notice(f"searched {backend.name} for: {query} ({len(results)} found)")
@@ -811,7 +824,7 @@ class Toolbox:
             # Asked every time: no rule was written with this in mind.
             answer = self.ui.ask(f"WARNING: {question[0].lower()}{question[1:]}\n{warning}{detail}", {"y": "yes, once", "n": "no"})
             if answer != "y":
-                raise ToolError(DENIED)
+                raise ToolError(refusal(answer))
             return
         decision, rule = self.policy.decide(action, target)
         if decision == "deny":
@@ -852,7 +865,7 @@ class Toolbox:
             for pattern in wider:
                 self.policy.grant(action, pattern, {"s": "session", "p": "project", "g": "everywhere"}[answer])
         elif answer != "y":
-            raise ToolError(DENIED)
+            raise ToolError(refusal(answer))
 
     def _approve_read(self, path: Path, what: str) -> None:
         self._permit("read", str(path), f"Allow the assistant to {what} {path}?\n{self._destination()}", sensitive.secret(path))
@@ -1006,8 +1019,11 @@ class Toolbox:
             sensitive.secret(target) or sensitive.runs_code(target),
             "\n\n" + self._write_preview(target, content),
         )
+        before = changes.read(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
+        if self.conversation_id:
+            changes.record(self.store, self.conversation_id, self.turn, target, before, content)
         self.ui.notice(f"wrote {target}")
 
     def _write_file(self, path: str, content: str) -> str:

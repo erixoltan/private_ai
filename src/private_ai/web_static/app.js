@@ -137,6 +137,22 @@ function addQuestion(conversationId, event) {
     choices.append(button);
   }
   card.append(choices);
+  if ("n" in event.choices) {
+    // Saying what to do instead is a no, and the assistant is told the words.
+    const instead = el("form", "instead");
+    const words = el("input");
+    words.placeholder = "Or say no, and what to do instead";
+    const say = el("button", "", "No, do that");
+    say.type = "submit";
+    instead.append(words, say);
+    instead.onsubmit = (submitted) => {
+      submitted.preventDefault();
+      const answer = words.value.trim();
+      if (answer.length > 2)
+        post(`/api/conversations/${conversationId}/answer`, { id: event.id, answer }).catch(() => {});
+    };
+    card.append(instead);
+  }
   card.choiceLabels = event.choices;
   append(card);
 }
@@ -145,7 +161,61 @@ function settleQuestion(event) {
   if (!card) return;
   card.classList.add("settled");
   if (event.answer === "a") $("code-free").checked = true; // "any command in this task" was the answer
-  card.querySelector(".choices").replaceWith(el("div", "", "Answered: " + (card.choiceLabels[event.answer] || "no")));
+  card.querySelector(".instead")?.remove();
+  const label = card.choiceLabels[event.answer] || (event.answer.length > 2 ? "no: " + event.answer : "no");
+  card.querySelector(".choices").replaceWith(el("div", "", "Answered: " + label));
+}
+
+// ---- what the assistant changed in the user's files ----
+
+function drawChanges(data) {
+  const files = $("changes-files");
+  files.replaceChildren();
+  if (!data.files.length) files.append(el("p", "", "Nothing differs from how it was."));
+  for (const file of data.files) {
+    files.append(el("h3", "", `${file.path} (${file.state})`));
+    if (file.diff) files.append(el("pre", "", file.diff));
+  }
+  const undo = $("changes-undo");
+  undo.replaceChildren();
+  if (data.undone) {
+    const names = data.undone.restore.map((item) => item.path).join(", ");
+    undo.append(el("p", "", names ? "Undone: " + names : "Nothing could be undone for that request."));
+  }
+  for (const item of data.undo.skipped) undo.append(el("p", "hint", `Undo would leave ${item.path} alone: ${item.why}.`));
+  if (data.undo.restore.length) {
+    undo.append(el("p", "", "Undoing the last request that changed files would:"));
+    for (const item of data.undo.restore) {
+      undo.append(el("h3", "", `${item.path} (${item.state})`));
+      if (item.diff) undo.append(el("pre", "", item.diff));
+    }
+    const button = el("button", "", "Undo that request's changes");
+    button.type = "button";
+    button.disabled = running;
+    button.onclick = async () => {
+      try {
+        drawChanges(await post(`/api/conversations/${current}/undo`, {}));
+      } catch (error) {
+        undo.append(el("p", "hint", error.message));
+      }
+    };
+    undo.append(button);
+  }
+  $("changes-open").hidden = !data.files.length && !data.undo.restore.length && !data.undo.skipped.length;
+}
+async function showChanges() {
+  if (!current) return;
+  drawChanges(await api(`/api/conversations/${current}/changes`));
+  if (!$("changes").open) $("changes").showModal();
+}
+async function refreshChangesButton(id) {
+  let count = 0;
+  try {
+    if (id) count = (await api(`/api/conversations/${id}`)).changes;
+  } catch (error) {
+    // gone, or not saved yet: nothing to show
+  }
+  if (id === current) $("changes-open").hidden = !count;
 }
 function clearTranscript(message) {
   lastBlock = null;
@@ -239,6 +309,7 @@ async function follow(conversationId) {
     refreshList();
     refreshResearch(); // the reply may have started some
     refreshSchedule(); // or changed the schedule
+    refreshChangesButton(conversationId); // or files
   }
 }
 
@@ -304,6 +375,7 @@ function newConversation(coding) {
   showIdentity(codingNext ? { title: "New coding task" } : null);
   setRunning(false);
   showCodeSetup(codingNext ? { project, folders: [] } : null);
+  $("changes-open").hidden = true;
   clearTranscript(
     codingNext
       ? "Choose the project folder above, then describe the work to do. You are asked before a file is changed or a command is run, unless your rules already allow it."
@@ -334,6 +406,7 @@ async function openConversation(id) {
   showIdentity(conversation);
   clearTranscript();
   showCodeSetup(conversation.project ? conversation : null);
+  $("changes-open").hidden = !conversation.changes;
   for (const block of conversation.blocks) {
     addBlock(block.type, block.text);
     if (block.type !== "text" && block.type !== "thinking") lastBlock = null;
@@ -999,6 +1072,8 @@ $("code-free").onchange = async () => {
 $("new").onclick = () => newConversation(false);
 $("new-code").onclick = () => newConversation(true);
 $("menu").onclick = () => document.body.classList.toggle("menu-open");
+$("changes-open").onclick = () => showChanges().catch(() => {});
+$("changes-close").onclick = () => $("changes").close();
 $("memory-open").onclick = () => showMemory();
 $("memory-close").onclick = () => $("memory").close();
 $("move-close").onclick = () => $("move").close();

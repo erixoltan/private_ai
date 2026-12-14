@@ -3,6 +3,7 @@
     ~/.local/share/private_ai/           (or $PRIVATE_AI_DATA)
         memory.md                        one remembered fact per line; edit freely
         conversations/<id>.json          one file per conversation
+        changes/<id>.json                files the assistant changed in it, as they were (see changes.py)
         pages/<hash>.json                web pages the agent has read, with address and date
         research/<id>.json               research reports, with their notes and sources
         schedule.json                    tasks and events (see schedule.py)
@@ -47,6 +48,8 @@ class Store:
         self.conversations = self.root / "conversations"
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.conversations.mkdir(exist_ok=True, mode=0o700)
+        self.changes = self.root / "changes"
+        self.changes.mkdir(exist_ok=True, mode=0o700)
         self.pages = self.root / "pages"
         self.pages.mkdir(exist_ok=True, mode=0o700)
         self.research = self.root / "research"
@@ -85,6 +88,25 @@ class Store:
 
     def delete(self, conversation_id: str) -> None:
         self._path(conversation_id).unlink(missing_ok=True)
+        self._changes_path(conversation_id).unlink(missing_ok=True)
+
+    # ---- what a conversation changed in the user's files (see changes.py) ----
+
+    def _changes_path(self, conversation_id: str) -> Path:
+        return self.changes / self._path(conversation_id).name
+
+    def load_changes(self, conversation_id: str) -> list[dict]:
+        try:
+            entries = json.loads(self._changes_path(conversation_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return entries if isinstance(entries, list) else []
+
+    def save_changes(self, conversation_id: str, entries: list[dict]) -> None:
+        if entries:
+            _write_private(self._changes_path(conversation_id), json.dumps(entries, ensure_ascii=False))
+        else:
+            self._changes_path(conversation_id).unlink(missing_ok=True)
 
     def move_exchange(self, source_id: str, number: int, target_id: str | None = None) -> tuple[dict, bool]:
         """Move one exchange (a user message and everything up to the next one)

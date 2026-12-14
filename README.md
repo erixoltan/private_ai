@@ -100,6 +100,22 @@ keep working: once one passes a size limit (`context_tokens`, per provider,
 default 48000), the model is sent a summary of the earlier part instead of the
 whole thing. Nothing is removed from the saved conversation.
 
+With Ollama on your own machine, `context_tokens` also sets the size of the
+model's context window: the model is loaded with room for that much
+conversation and a reply (64,000 tokens by default), or with all the model
+supports if that is less. A larger window takes more memory, so if a model
+has become slow or no longer fits, lower it under `[providers.ollama]`. A
+message that still does not fit is refused with an error, where Ollama would
+otherwise have dropped the start of it without saying so.
+
+A reply that runs into the model's limit on length is not acted on: a file
+change or command in it may be incomplete, so nothing in it is run, and the
+model is asked to take a smaller step.
+
+A conversation can be carried on with another provider. Before it first goes
+to a cloud provider that has not had it, you are asked, since everything in
+it would be sent there, including files read while a local model was in use.
+
 If you ask something in the wrong conversation, move it: in the web page use
 the arrows button on your question, in the terminal `/move N` (or `/move new`).
 The question and its answer go to the end of the conversation you choose.

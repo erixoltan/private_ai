@@ -6,6 +6,7 @@ a UI object (see tools.UI) and calls send() for each thing the user says.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from pathlib import Path
@@ -13,7 +14,7 @@ from pathlib import Path
 from datetime import datetime
 
 from private_ai import identity, schedule
-from private_ai.client import ProviderError, chat, chat_stream, check_model, local_models
+from private_ai.client import ProviderError, chat, chat_stream, check_model, context_window, local_models, reply_room
 from private_ai.providers import Provider, config_path
 from private_ai.store import Store
 from private_ai.tools import UI, Stopped, Toolbox, urls_in
@@ -187,6 +188,12 @@ EMPTY_NOTE = (
     "[Automatic note, not from the user] Your last message was empty: you said nothing and called no tool. "
     "Do what you intended now: call the tool, or answer the user."
 )
+CUT_NOTE = (
+    "[Automatic note, not from the user] Your last message was cut off: it reached the limit on how much you can "
+    "write in one reply, and thinking counts towards it. It was discarded, and nothing in it was run or saved. "
+    "Carry on with less thinking and in smaller steps: a shorter file or a smaller edit in each call."
+)
+CUT_OFF = "[This reply was cut off at a limit on its length. The tool calls in it were not run.]"
 MAX_CALL_RETRIES = 2
 
 SUMMARY_NOTE = """
@@ -349,8 +356,22 @@ class Agent:
     def _visible(self) -> list[dict]:
         return self.conversation["messages"][self.conversation.get("summary_upto", 0) :]
 
+    def _budget(self) -> int:
+        """How much conversation may be sent. For most providers that is
+        context_tokens, an estimate kept well under their limits. An Ollama
+        server is given a window of an exact size, and whatever does not fit
+        is refused, so there it is what the system prompt, the tool
+        descriptions and room for a reply leave of the window."""
+        window = context_window(self.provider, self.model)
+        if not window:
+            return self.provider.context_tokens
+        fixed = estimate_tokens([self._system_message()])
+        if self.use_tools:
+            fixed += int(len(json.dumps(self.toolbox.tools)) / 3.2)
+        return max(window - reply_room(window) - fixed, window // 8)
+
     def _compact_if_needed(self) -> None:
-        budget = self.provider.context_tokens
+        budget = self._budget()
         if estimate_tokens(self._visible()) <= budget:
             return
         messages = self.conversation["messages"]
@@ -394,7 +415,7 @@ class Agent:
 
     def _complete(self, messages: list[dict]) -> dict:
         # Saved reasoning is for the user to read; it is never sent back to a provider.
-        messages = [{k: v for k, v in m.items() if k != "thinking"} for m in messages]
+        messages = [{k: v for k, v in m.items() if k not in ("thinking", "finish_reason")} for m in messages]
         if self.toolbox.stopped():
             raise Stopped
         self.ui.status("waiting for the model")
@@ -432,6 +453,28 @@ class Agent:
         if cut:
             cut()
 
+    def _confirm_provider(self) -> None:
+        """Ask before a conversation goes to a cloud provider that has not been
+        sent it. What it holds was said, read and approved with another
+        provider in mind, a local model perhaps, and the next message would
+        send all of it. Whoever switched the provider is asked, whichever
+        interface they did it in; a refusal is an error that sends nothing."""
+        conv = self.conversation
+        last, name = conv.get("provider"), self.provider.name
+        if not conv["messages"] or not last or last == name or self.provider.is_local:
+            return
+        was = " (a model on this machine)" if conv.get("provider_local") else ""
+        answer = self.ui.ask(
+            f"This conversation has been with {last}{was}. Carrying on with {name} sends all of it to {name} (cloud): "
+            f"{len(conv['messages'])} messages, with any file contents, command output and web pages in them.\n"
+            f"Send the conversation to {name}?",
+            {"y": "yes, send it", "n": "no"},
+        )
+        if answer != "y":
+            raise ProviderError(
+                f"not sent. Switch back to {last} to carry on here, or start a new conversation to use {name}."
+            )
+
     def send(self, text: str) -> None:
         """Handle one user message: stream the reply, running tools as the model asks.
 
@@ -439,6 +482,7 @@ class Agent:
         piece of work that is stopped or fails keeps what was done up to then.
         A message that got no further than its first reply is dropped."""
         messages = self.conversation["messages"]
+        self._confirm_provider()
         kept = len(messages)  # how much of the conversation survives if this is cut off
         messages.append({"role": "user", "content": text})
         self.toolbox.new_message(text)
@@ -446,6 +490,7 @@ class Agent:
         self._use_folders()
         self.partial = False
         self.conversation["provider"] = self.provider.name
+        self.conversation["provider_local"] = self.provider.is_local
         self.conversation["model"] = self.model
         rounds = MAX_CODING_ROUNDS if self.coding else MAX_TOOL_ROUNDS
         # A reply that wrote a tool call as text, or was empty, is shown back to the model and not kept.
@@ -455,9 +500,26 @@ class Agent:
                 self._compact_if_needed()
                 reply = self._complete([self._system_message(), *self._visible(), *again])
                 again = []
+                cut = reply.pop("finish_reason", None) == "length"
                 calls = reply.get("tool_calls")
                 said = reply["content"].strip()
-                if not calls and self.use_tools and (not said or _CALL_AS_TEXT.search(said)):
+                if cut and (calls or not said):
+                    # Not whole, so not trusted: a call in it may be missing the end of its
+                    # arguments, and to run one is to act on half of what was meant.
+                    if retries < MAX_CALL_RETRIES:
+                        retries += 1
+                        self.ui.notice("the model's reply was cut off at a limit; nothing in it was run. Asking it for a smaller step")
+                        again = [{"role": "assistant", "content": said or "(nothing)"}, {"role": "user", "content": CUT_NOTE}]
+                        continue
+                    self.ui.notice(
+                        "the model's replies keep being cut off at a limit; nothing in the last one was run. "
+                        "Ask it for a smaller step, or try another model"
+                    )
+                    reply.pop("tool_calls", None)
+                    calls, reply["content"] = None, f"{said}\n\n{CUT_OFF}".strip()
+                elif cut:
+                    self.ui.notice("the reply was cut off at a limit on its length; say continue for the rest")
+                elif not calls and self.use_tools and (not said or _CALL_AS_TEXT.search(said)):
                     if retries < MAX_CALL_RETRIES:
                         retries += 1
                         problem = "wrote a tool call as text, so nothing was run" if said else "gave an empty reply"

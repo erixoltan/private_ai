@@ -16,9 +16,23 @@ from private_ai.store import Store
 from private_ai.tools import Toolbox
 
 
+class Cut:
+    """A script entry whose reply runs into the provider's limit on output."""
+
+    def __init__(self, step):
+        self.step = step
+
+
+class Cloud(Provider):
+    """The fake model again, as a provider that is not on this machine."""
+
+    is_local = False
+
+
 class FakeModel(BaseHTTPRequestHandler):
     """Replies from a script: each entry is text, or a (tool, args) pair, or an
-    HTTP error code, or SILENT: a reply that begins and then says nothing more."""
+    HTTP error code, or SILENT: a reply that begins and then says nothing more.
+    Any of them inside Cut(...) ends by saying it was cut off."""
 
     SILENT = object()
 
@@ -37,6 +51,11 @@ class FakeModel(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path != "/v1/chat/completions":  # /api/show: not an Ollama server
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if not request["stream"]:
             FakeModel.side_requests.append(request)
             reply = FakeModel.side_replies.pop(0) if FakeModel.side_replies else "no"
@@ -47,7 +66,9 @@ class FakeModel(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         FakeModel.requests.append(request)
-        step = FakeModel.script.pop(0)
+        step, finish = FakeModel.script.pop(0), "stop"
+        if isinstance(step, Cut):
+            step, finish = step.step, "length"
         if isinstance(step, int):
             body = b'{"error": "this model does not support tools"}'
             self.send_response(step)
@@ -78,6 +99,7 @@ class FakeModel(BaseHTTPRequestHandler):
         self.end_headers()
         for d in deltas:
             self.wfile.write(f"data: {json.dumps({'choices': [{'delta': d}]})}\n\n".encode())
+        self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': finish}]})}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
 
     def log_message(self, *args):
@@ -304,6 +326,73 @@ class AgentTest(unittest.TestCase):
         with self.assertRaises(ProviderError):
             agent.send("hi")
         self.assertEqual(agent.conversation["messages"], [])
+
+    # ---- replies that ran into a limit ----
+
+    def test_tool_call_in_a_cut_off_reply_is_not_run_and_the_model_is_asked_again(self):
+        FakeModel.script = [Cut(("remember", {"fact": "Half a fa"})), "Done."]
+        ui = FakeUI()
+        agent = self.agent(ui)
+        agent.send("remember something")
+        self.assertEqual(self.store.memory(), [])
+        self.assertIn("cut off", FakeModel.requests[1]["messages"][-1]["content"])
+        self.assertEqual(self.contents(agent.conversation["id"]), ["remember something", "Done."])
+        self.assertTrue(any("cut off" in n for n in ui.notices))
+        self.assertNotIn("finish_reason", self.store.load(agent.conversation["id"])["messages"][-1])
+
+    def test_replies_that_keep_being_cut_off_end_the_turn_with_nothing_run(self):
+        FakeModel.script = [Cut(("remember", {"fact": "x"}))] * 3
+        agent = self.agent(FakeUI())
+        agent.send("remember something")
+        self.assertEqual(self.store.memory(), [])
+        last = self.store.load(agent.conversation["id"])["messages"][-1]
+        self.assertIn("cut off", last["content"])
+        self.assertNotIn("tool_calls", last)
+        self.assertEqual(FakeModel.script, [])
+
+    def test_cut_off_text_is_kept_and_the_user_is_told(self):
+        FakeModel.script = [Cut("A long answer that sto")]
+        ui = FakeUI()
+        agent = self.agent(ui)
+        agent.send("tell me")
+        self.assertEqual(self.contents(agent.conversation["id"]), ["tell me", "A long answer that sto"])
+        self.assertTrue(any("cut off" in n for n in ui.notices))
+
+    # ---- taking a conversation to another provider ----
+
+    def cloud(self, name="cloudy"):
+        return Cloud(name=name, base_url=self.provider.base_url)
+
+    def test_a_conversation_goes_to_a_cloud_provider_only_when_the_user_agrees(self):
+        FakeModel.script = ["local answer", "cloud answer", "more"]
+        first = self.agent(FakeUI())
+        first.send("my secret plans")
+        ui = FakeUI(answers=["n"])
+        moved = self.agent(ui, first.conversation, self.cloud())
+        with self.assertRaises(ProviderError):
+            moved.send("carry on")
+        self.assertEqual(len(FakeModel.requests), 1)  # nothing was sent
+        self.assertIn("fake (a model on this machine)", ui.questions[0])
+        self.assertIn("2 messages", ui.questions[0])
+        self.assertEqual(self.contents(first.conversation["id"]), ["my secret plans", "local answer"])
+
+        ui.answers = ["y"]
+        moved.send("carry on")
+        self.assertIn("my secret plans", json.dumps(FakeModel.requests[1]["messages"]))
+        moved.send("and again")  # the provider has it now: no second question
+        self.assertEqual(len(ui.questions), 2)
+
+    def test_moving_between_cloud_providers_asks_but_moving_to_a_local_one_does_not(self):
+        FakeModel.script = ["a", "b", "c"]
+        first = self.agent(FakeUI(), provider=self.cloud())
+        first.send("hello")
+        other = FakeUI(answers=["y"])
+        self.agent(other, first.conversation, self.cloud("other")).send("and elsewhere")
+        self.assertEqual(len(other.questions), 1)
+        self.assertIn("has been with cloudy.", other.questions[0])
+        home = FakeUI()
+        self.agent(home, first.conversation).send("now at home")
+        self.assertEqual(home.questions, [])
 
     def test_model_without_tool_support_falls_back_to_plain_chat(self):
         FakeModel.script = [400, "plain answer"]

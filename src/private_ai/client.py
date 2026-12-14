@@ -12,6 +12,10 @@ Privacy properties this module is responsible for:
   those are refused here, so "local" always means local.
 * Nothing is sent except what the caller passes in: no telemetry, no
   identifying headers.
+
+An Ollama server the user runs is the other exception to the OpenAI protocol.
+It is spoken to through its own API, the only one that lets the size of the
+context window be set: see context_window.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ import re
 import socket
 import urllib.error
 import urllib.request
+import uuid
 
 from collections.abc import Callable
 
@@ -331,7 +336,168 @@ def _anthropic_stream(provider: Provider, url: str, bodies: list[dict], timeout:
     for block in done:
         if block.get("type") == "tool_use":
             block["arguments"] = block["arguments"] or json.dumps(block.get("input") or {})
-    return _anthropic_message(done, stop_reason, details)
+    return {**_anthropic_message(done, stop_reason, details), "finish_reason": "length" if stop_reason == "max_tokens" else "stop"}
+
+
+# ---- an Ollama server of the user's own ----
+#
+# Through its OpenAI-compatible API an Ollama server uses whatever context
+# window it was started with, often a few thousand tokens, and drops the start
+# of a longer prompt without saying so: the system prompt goes first, then the
+# early conversation. Its own API takes the window with each request and can
+# be told to refuse a prompt that does not fit, so that is the one used.
+
+REPLY_TOKENS = 16_384  # of the window, kept free for the reply (a quarter of a small window)
+_UNKNOWN = 10**9
+_limits: dict[tuple[str, str], int] = {}  # (server, model) -> the model's own limit; 0: not Ollama
+
+
+def reply_room(window: int) -> int:
+    return min(REPLY_TOKENS, window // 4)
+
+
+def _ollama_root(provider: Provider) -> str | None:
+    """Where the server's own API would be, if this could be an Ollama server
+    the user runs: on this machine, or reached over plain HTTP, which no hosted
+    service is."""
+    if provider.is_local or provider.base_url.startswith("http://"):
+        return provider.base_url.removesuffix("/v1")
+    return None
+
+
+def context_window(provider: Provider, model: str, timeout: float = 30) -> int | None:
+    """The context window, in tokens, that requests to this model ask for, or
+    None when the provider is not an Ollama server of the user's own.
+
+    It is what context_tokens needs with room for a reply, and never more than
+    the model itself supports. Everything sent must fit in it: the system
+    prompt, the tool descriptions, the conversation and the reply."""
+    root = _ollama_root(provider)
+    if not root:
+        return None
+    limit = _limits.get((root, model))
+    if limit is None:
+        try:
+            data = _request(provider, "", {"model": model}, timeout, url=root + "/api/show")
+        except ProviderError as e:
+            if str(e).startswith(("cannot reach", "timed out", "connection to")):
+                return None  # no answer for now; ask again next time
+            data = None
+        info = data.get("model_info") if isinstance(data, dict) else None
+        if isinstance(info, dict):
+            sizes = [v for k, v in info.items() if k.endswith(".context_length") and isinstance(v, int)]
+            limit = max(sizes) if sizes and max(sizes) > 0 else _UNKNOWN
+        else:
+            limit = 0
+        _limits[(root, model)] = limit
+    if not limit:
+        return None
+    return min(limit, provider.context_tokens + min(REPLY_TOKENS, provider.context_tokens // 3))
+
+
+def ollama_body(model: str, messages: list[dict], tools: list[dict] | None, window: int, max_tokens: int | None = None) -> dict:
+    """An OpenAI-style conversation as a request to Ollama's own chat API."""
+    names: dict[str, str] = {}  # tool call id -> tool name, which is what Ollama labels a result with
+    out: list[dict] = []
+    for m in messages:
+        content = m.get("content") or ""
+        if not isinstance(content, str):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        if m["role"] == "assistant":
+            calls = []
+            for call in m.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                names[call.get("id", "")] = fn.get("name", "")
+                try:
+                    given = json.loads(fn.get("arguments") or "{}")
+                except json.JSONDecodeError:
+                    given = {}
+                calls.append({"function": {"name": fn.get("name", ""), "arguments": given if isinstance(given, dict) else {}}})
+            out.append({"role": "assistant", "content": content, **({"tool_calls": calls} if calls else {})})
+        elif m["role"] == "tool":
+            out.append({"role": "tool", "content": content, "tool_name": names.get(m.get("tool_call_id", ""), "")})
+        else:
+            out.append({"role": m["role"], "content": content})
+    options: dict = {"num_ctx": window}
+    if max_tokens is not None:
+        options["num_predict"] = max_tokens
+    # truncate and shift off: a prompt that does not fit is an error, not a prompt
+    # shortened unseen, and the window is not slid along while the model writes.
+    body: dict = {"model": model, "messages": out, "options": options, "truncate": False, "shift": False}
+    if tools:
+        body["tools"] = tools
+    return body
+
+
+def _ollama_message(chunks, window: int, on_text, on_thinking, on_call) -> dict:
+    """The pieces of an Ollama reply (one, when it was not streamed) as an OpenAI-style message."""
+    text: list[str] = []
+    thinking: list[str] = []
+    calls: list[dict] = []
+    reason, used = None, 0
+    for chunk in chunks:
+        if chunk.get("error"):
+            raise ProviderError(f"provider error mid-stream: {json.dumps(chunk['error'])[:300]}")
+        part = chunk.get("message") or {}
+        if part.get("thinking"):
+            thinking.append(part["thinking"])
+            on_thinking(part["thinking"])
+        if part.get("content"):
+            text.append(part["content"])
+            on_text(part["content"])
+        for call in part.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            given = fn.get("arguments")
+            on_call(fn.get("name", ""))
+            calls.append(
+                {
+                    "id": call.get("id") or f"call_{uuid.uuid4().hex[:12]}",
+                    "type": "function",
+                    "function": {
+                        "name": fn.get("name", ""),
+                        "arguments": given if isinstance(given, str) else json.dumps(given or {}),
+                    },
+                }
+            )
+        if chunk.get("done"):
+            reason = chunk.get("done_reason")
+            used = (chunk.get("prompt_eval_count") or 0) + (chunk.get("eval_count") or 0)
+    message: dict = {"role": "assistant", "content": "".join(text)}
+    if thinking:
+        message["thinking"] = "".join(thinking)
+    if calls:
+        message["tool_calls"] = calls
+    # Some versions slide the window anyway and still say "stop"; the counts give it away.
+    message["finish_reason"] = "length" if reason == "length" or used >= window - 8 else "stop"
+    return message
+
+
+def _ollama_chat(provider: Provider, body: dict, window: int, timeout: float, effort: str | None) -> dict:
+    url = _ollama_root(provider) + "/api/chat"
+    quiet = lambda _: None  # noqa: E731
+    data = None
+    if effort:
+        try:
+            data = _request(provider, "", {**body, "stream": False, "think": effort}, timeout, url=url)
+        except ProviderError as e:
+            if "HTTP 400" not in str(e):
+                raise
+    data = data or _request(provider, "", {**body, "stream": False}, timeout, url=url)
+    try:
+        message = _ollama_message([data], window, quiet, quiet, quiet)
+    except (AttributeError, TypeError):
+        raise ProviderError(f"unexpected response shape: {json.dumps(data)[:300]}") from None
+    reasoning = message.pop("thinking", "")
+    if reasoning:
+        message["reasoning_content"] = reasoning
+    return message
+
+
+def _ollama_stream(provider: Provider, body: dict, window: int, timeout: float, on_text, on_thinking, on_call, on_open) -> dict:
+    with _open(provider, _ollama_root(provider) + "/api/chat", {**body, "stream": True}, timeout) as resp:
+        on_open(lambda: _cut(resp))
+        lines = (raw.strip() for raw in resp)
+        return _ollama_message((json.loads(line) for line in lines if line), window, on_text, on_thinking, on_call)
 
 
 def chat(
@@ -352,6 +518,9 @@ def chat(
     if url:
         plain = anthropic_body(model, messages, None, max_tokens or 16_000)
         return _anthropic_chat(provider, url, _anthropic_bodies(plain, reasoning_effort), timeout)
+    window = context_window(provider, model, timeout)
+    if window:
+        return _ollama_chat(provider, ollama_body(model, messages, None, window, max_tokens), window, timeout, reasoning_effort)
     body: dict = {"model": model, "messages": messages, "stream": False}
     if max_tokens is not None:
         body["max_tokens"] = max_tokens
@@ -395,6 +564,9 @@ def chat_stream(
 
     Reasoning is returned under the non-standard key "thinking". It is for
     display only: remove it before sending the message back to a provider.
+    So is "finish_reason", which is "length" when the reply ran into a limit
+    (the provider's on output, or the context window) and is not whole: a tool
+    call in such a reply may be missing part of its arguments.
 
     timeout is how long the provider may send nothing at all: a model writing
     a long tool call can be silent for minutes. on_call is given the name of
@@ -406,6 +578,10 @@ def chat_stream(
     if url:
         bodies = _anthropic_bodies(anthropic_body(model, messages, tools, 64_000))
         return _anthropic_stream(provider, url, bodies, timeout, on_text, on_thinking, on_call, on_open)
+    window = context_window(provider, model, min(timeout, 30))
+    if window:
+        body = ollama_body(model, messages, tools, window)
+        return _ollama_stream(provider, body, window, timeout, on_text, on_thinking, on_call, on_open)
     body: dict = {"model": model, "messages": messages, "stream": True}
     if tools:
         body["tools"] = tools
@@ -414,6 +590,7 @@ def chat_stream(
     thinking: list[str] = []
     calls: list[dict] = []
     slots: dict[int, dict] = {}  # stream index -> call being assembled
+    finish = None
     with _open(provider, provider.base_url + "/chat/completions", body, timeout) as resp:
         on_open(lambda: _cut(resp))
         for raw in resp:
@@ -427,6 +604,7 @@ def chat_stream(
             if chunk.get("error"):
                 raise ProviderError(f"provider error mid-stream: {json.dumps(chunk['error'])[:300]}")
             for choice in chunk.get("choices") or []:
+                finish = choice.get("finish_reason") or finish
                 delta = choice.get("delta") or {}
                 reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                 if isinstance(reasoning, str) and reasoning:
@@ -449,7 +627,7 @@ def chat_stream(
                     call["name"] += fn.get("name") or ""
                     call["arguments"] += fn.get("arguments") or ""
 
-    message: dict = {"role": "assistant", "content": "".join(text)}
+    message: dict = {"role": "assistant", "content": "".join(text), "finish_reason": "length" if finish == "length" else "stop"}
     if thinking:
         message["thinking"] = "".join(thinking)
     if calls:

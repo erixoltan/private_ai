@@ -250,3 +250,100 @@ class AnthropicTest(unittest.TestCase):
         self.assertEqual(reply["content"], "Looking.")
         self.assertEqual(reply["thinking"], "hm")
         self.assertEqual(reply["tool_calls"], [{"id": "t1", "type": "function", "function": {"name": "read", "arguments": '{"path": "a"}'}}])
+
+
+class FakeOllama(BaseHTTPRequestHandler):
+    """An Ollama server, as far as this program speaks to one."""
+
+    requests: list = []
+    done: dict = {}
+
+    def _send(self, payload, lines=False):
+        body = ("".join(json.dumps(p) + "\n" for p in payload) if lines else json.dumps(payload)).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self._send({"models": [{"name": "m"}]})
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/show":
+            return self._send({"details": {}, "model_info": {"general.architecture": "x", "x.context_length": 8192}})
+        FakeOllama.requests.append((self.path, request))
+        done = {"done": True, "done_reason": "stop", "prompt_eval_count": 10, "eval_count": 5, **FakeOllama.done}
+        call = {"function": {"name": "read", "arguments": {"path": "a"}}}
+        if request["stream"]:
+            pieces = [{"thinking": "hm"}, {"content": "Look"}, {"content": "ing."}, {"tool_calls": [call]}]
+            return self._send([*({"message": p} for p in pieces), done], lines=True)
+        self._send({"message": {"content": "pong", "thinking": "hm"}, **done})
+
+    def log_message(self, *args):
+        pass
+
+
+class OllamaTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.provider = Provider(name="ollama", base_url=f"http://127.0.0.1:{cls.server.server_port}/v1")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        FakeOllama.requests, FakeOllama.done = [], {}
+
+    def test_window_is_what_is_needed_and_no_more_than_the_model_has(self):
+        from dataclasses import replace
+
+        from private_ai.client import context_window
+
+        self.assertEqual(context_window(self.provider, "m"), 8192)
+        self.assertEqual(context_window(replace(self.provider, context_tokens=3000), "m"), 4000)
+
+    def test_a_hosted_service_is_never_taken_for_the_users_own_server(self):
+        from private_ai.client import context_window
+
+        self.assertIsNone(context_window(Provider(name="x", base_url="https://ollama.com/v1"), "m"))
+
+    def test_stream_asks_for_the_window_and_refuses_truncation(self):
+        from private_ai.client import chat_stream
+
+        said, thought, called = [], [], []
+        history = [
+            {"role": "system", "content": "be brief"},
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "read", "arguments": '{"path": "a"}'}}]},
+            {"role": "tool", "tool_call_id": "t1", "content": "A"},
+        ]
+        tools = [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]
+        reply = chat_stream(self.provider, history, "m", tools, said.append, thought.append, on_call=called.append)
+        (path, sent), = FakeOllama.requests
+        self.assertEqual(path, "/api/chat")
+        self.assertEqual((sent["options"], sent["truncate"], sent["shift"]), ({"num_ctx": 8192}, False, False))
+        self.assertEqual(sent["tools"], tools)
+        self.assertEqual(sent["messages"][2]["tool_calls"], [{"function": {"name": "read", "arguments": {"path": "a"}}}])
+        self.assertEqual(sent["messages"][3], {"role": "tool", "content": "A", "tool_name": "read"})
+        self.assertEqual((said, thought, called), (["Look", "ing."], ["hm"], ["read"]))
+        self.assertEqual((reply["content"], reply["thinking"], reply["finish_reason"]), ("Looking.", "hm", "stop"))
+        self.assertEqual(reply["tool_calls"][0]["function"], {"name": "read", "arguments": '{"path": "a"}'})
+
+    def test_a_reply_that_filled_the_window_is_reported_as_cut_off(self):
+        from private_ai.client import chat_stream
+
+        for done in ({"done_reason": "length"}, {"prompt_eval_count": 8000, "eval_count": 190}):
+            FakeOllama.done = done
+            self.assertEqual(chat_stream(self.provider, [{"role": "user", "content": "go"}], "m")["finish_reason"], "length")
+
+    def test_chat_uses_the_same_window(self):
+        reply = chat(self.provider, [{"role": "user", "content": "ping"}], "m", max_tokens=100, reasoning_effort="low")
+        (_, sent), = FakeOllama.requests
+        self.assertEqual(sent["options"], {"num_ctx": 8192, "num_predict": 100})
+        self.assertEqual((sent["stream"], sent["think"]), (False, "low"))
+        self.assertEqual((reply["content"], reply["reasoning_content"], reply["finish_reason"]), ("pong", "hm", "stop"))

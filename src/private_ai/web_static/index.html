@@ -23,6 +23,7 @@
   <ul id="research-list" class="items"></ul>
   <button id="schedule-open" type="button" class="quiet">Schedule</button>
   <button id="memory-open" type="button" class="quiet">Memory</button>
+  <button id="google-open" type="button" class="quiet">Mail and calendar</button>
 </aside>
 <main>
   <header>
@@ -86,6 +87,21 @@
   <div id="schedule-sections"></div>
   <button id="schedule-notify" type="button" hidden>Show reminders as desktop notifications</button>
   <button id="schedule-close" type="button">Close</button>
+</dialog>
+<dialog id="google">
+  <h2>Gmail and Google Calendar</h2>
+  <p class="hint">The assistant can read your mail and your calendar when you ask it to. It cannot send, delete or
+    change anything: Google only gives it permission to read. It asks you before each look, and what it reads goes
+    to the model you are using, like the rest of the conversation.</p>
+  <p id="google-status"></p>
+  <p class="hint problem" id="google-problem" hidden></p>
+  <p class="hint" id="google-waiting" hidden>Your browser has opened Google's sign-in page. Choose your account, continue
+    past the warning that the app is not verified (it is your own), and tick both boxes.
+    <a id="google-link" target="_blank" rel="noopener">Open the page again</a></p>
+  <button id="google-connect" type="button">Connect a Google account</button>
+  <button id="google-cancel" type="button" hidden>Cancel</button>
+  <button id="google-disconnect" type="button" hidden>Disconnect</button>
+  <button id="google-close" type="button">Close</button>
 </dialog>
 <dialog id="research">
   <h2>New research</h2>

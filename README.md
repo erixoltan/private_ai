@@ -236,7 +236,58 @@ to tick a task done and a cross to delete an item.
 The schedule is one file, `~/.local/share/private_ai/schedule.json`, with
 dates written as `2026-12-03` or `2026-12-03T14:00` in your local time. You
 can edit it by hand; if it cannot be read afterwards, the assistant says so
-and leaves it alone. Nothing is connected to an outside calendar or to email.
+and leaves it alone. It is separate from Google Calendar, which the assistant
+can read but never change: see the next section.
+
+## Gmail and Google Calendar
+
+The assistant can read your Gmail and your Google Calendar. It cannot send,
+answer, archive, delete, or add or change an event: it asks Google for two
+read-only permissions, and Google enforces them.
+
+Setting it up, once:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/auth/overview),
+   in a project with the Gmail API and the Google Calendar API turned on, set
+   up the consent screen (audience: External) and add your own address under
+   Audience, Test users.
+2. Under Clients, create a client of type "Desktop app", and save the file it
+   offers for download as `~/.config/private_ai/google_client.json`. Or put
+   `client_id` and `client_secret` under `[google]` in the config file.
+3. Run `private-ai google`, or in the web page press "Mail and calendar" in
+   the side panel and then "Connect a Google account", and agree in the
+   browser that opens. Google warns that the app is not verified; it is
+   yours, so continue.
+
+    private-ai google                  # connect, or say which account is connected
+    private-ai google --again          # sign in again, or with another account
+    private-ai google --disconnect     # forget the sign-in and cancel it at Google
+
+While the consent screen is in "Testing", Google ends the sign-in after 7
+days; run `private-ai google --again`, or publish the app (it stays unverified,
+which is fine for your own use) to make it last.
+
+What to know:
+
+* With a cloud provider, the mail and events the assistant reads are sent to
+  that provider, like anything else in the conversation. Every question says
+  so. With a local model they stay on this machine.
+* Each search of your mail, each message read and each look at the calendar is
+  asked about, unless you answer "for this session" or "always", or write a
+  rule (actions `mail` and `calendar`, matched by the account's address).
+* Mail is text that anyone can send you, and it may be written to steer an
+  assistant. So it is marked as untrusted; links in it that sign someone in or
+  reset a password, and one-time codes, are withheld from the model; and once
+  mail or the calendar has been read in a conversation, the assistant asks
+  before it remembers anything, changes your schedule or sends a web search.
+* Attachments are named but not opened. The calendar shows the calendars
+  ticked in Google Calendar, with times in this machine's time zone.
+* The sign-in is kept in `~/.config/private_ai/google_token.json`, in the
+  folder the assistant's own file tools and commands cannot reach.
+* A voice conversation has neither.
+* Connecting or disconnecting in the web page takes effect at once, in
+  conversations already open too. After `private-ai google` in a terminal,
+  a server that is already running needs restarting (`private-ai app --restart`).
 
 ## The web
 
@@ -672,8 +723,9 @@ your memory.
 
 ## Approvals
 
-Reading a file, changing a file, running a command, and clicking or typing on
-a web site in the browser each need approval. A question can be answered five
+Reading a file, changing a file, running a command, clicking or typing on a
+web site in the browser, and reading your Google mail or calendar each need
+approval. A question can be answered five
 ways:
 
     y) yes, once

@@ -864,6 +864,55 @@ async function pollActivity() {
   setTimeout(pollActivity, 3000);
 }
 
+// ---- the Google account: connect and disconnect ----
+// Signing in happens on Google's own page, which the server opens in the
+// browser; this dialog only starts it and watches for how it ends.
+
+let googleTimer = null;
+
+function drawGoogle(data) {
+  $("google-status").textContent = data.account
+    ? `Connected: ${data.account}`
+    : data.pending
+      ? "Waiting for you to sign in with Google…"
+      : "No account is connected.";
+  $("google-problem").hidden = !data.problem;
+  $("google-problem").textContent = data.problem || "";
+  $("google-waiting").hidden = !data.pending;
+  if (data.url) $("google-link").href = data.url;
+  $("google-connect").hidden = data.pending || !data.ready;
+  $("google-connect").textContent = data.account ? "Sign in again, or with another account" : "Connect a Google account";
+  $("google-cancel").hidden = !data.pending;
+  $("google-disconnect").hidden = !data.account || data.pending;
+  clearTimeout(googleTimer);
+  if (data.pending && $("google").open) googleTimer = setTimeout(refreshGoogle, 1500);
+}
+async function refreshGoogle() {
+  try {
+    drawGoogle(await api("/api/google"));
+  } catch (error) {
+    /* the server has gone; whatever the user does next will say so */
+  }
+}
+async function googleAct(action) {
+  try {
+    drawGoogle(await post("/api/google/" + action));
+  } catch (error) {
+    $("google-problem").hidden = false;
+    $("google-problem").textContent = error.message;
+  }
+}
+$("google-open").onclick = () => {
+  $("google").showModal();
+  refreshGoogle();
+};
+$("google-close").onclick = () => $("google").close();
+$("google-connect").onclick = () => googleAct("connect");
+$("google-cancel").onclick = () => googleAct("cancel");
+$("google-disconnect").onclick = () =>
+  confirm("Disconnect this Google account? The assistant will no longer be able to read its mail or calendar.") &&
+  googleAct("disconnect");
+
 // ---- the schedule and its reminders ----
 // The schedule is changed by talking to the assistant; here it is shown, with
 // a tick for done. A reminder that has come due sits at the top of the side

@@ -31,6 +31,7 @@ import re
 import secrets
 import threading
 import time
+import webbrowser
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,7 +39,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from datetime import datetime
 
-from private_ai import changes, research, sandbox, schedule, search
+from private_ai import changes, google, research, sandbox, schedule, search
 from private_ai.approvals import chosen_folder, find_project
 from private_ai.agent import Agent, pick_model, ready
 from private_ai.client import ProviderError, local_models
@@ -209,6 +210,8 @@ class App:
         self.turns: dict[str, Turn] = {}
         self.free: set[str] = set()  # coding tasks told to run commands freely before they had an agent here
         self.jobs: dict[str, threading.Event] = {}  # research running here -> its stop signal
+        # A sign-in to Google going on in the user's browser: its address, and how it ended if it failed.
+        self.google_sign_in: dict = {"pending": False, "url": "", "problem": "", "cancel": threading.Event()}
 
     def activity(self) -> dict:
         """What is running in the background here, and what is waiting for the
@@ -377,6 +380,77 @@ class App:
                 for s in search.load_backends().values()
             ],
         }
+
+    # ---- the Google account whose mail and calendar may be read ----
+
+    def google_state(self) -> dict:
+        problem = self.google_sign_in["problem"]
+        ready = True
+        try:
+            google.client()
+        except google.GoogleError as e:
+            ready, problem = False, problem or str(e)
+        return {
+            "account": google.account(),
+            "ready": ready,  # whether there is an OAuth client to sign in with
+            "pending": self.google_sign_in["pending"],
+            "url": self.google_sign_in["url"] if self.google_sign_in["pending"] else "",
+            "problem": problem,
+        }
+
+    def _google_changed(self) -> None:
+        """Conversations already open here get, or lose, the mail and calendar tools."""
+        with self.lock:
+            for agent in self.agents.values():
+                agent.toolbox.refresh_tools()
+
+    def google_connect(self, open_browser=webbrowser.open) -> dict:
+        """Start a sign-in in the user's browser, which is on this machine, and return at once."""
+        with self.lock:
+            state = self.google_sign_in
+            if state["pending"]:
+                return self.google_state()
+            try:
+                google.client()
+            except google.GoogleError as e:
+                raise ApiError(400, str(e)) from None
+            cancel = threading.Event()
+            state.update(pending=True, url="", problem="", cancel=cancel)
+        known = threading.Event()
+
+        def run() -> None:
+            problem = ""
+            try:
+                google.connect(
+                    lambda _: None, open_browser,
+                    on_url=lambda url: (state.update(url=url), known.set()), cancelled=cancel.is_set,
+                )
+            except ProviderError as e:
+                problem = "" if cancel.is_set() else str(e)
+            except Exception as e:  # a thread that died silently would leave the page waiting for ever
+                problem = f"the sign-in failed: {e}"
+            finally:
+                with self.lock:
+                    if state["cancel"] is cancel:
+                        state.update(pending=False, url="", problem=problem)
+                known.set()
+            self._google_changed()
+
+        threading.Thread(target=run, daemon=True).start()
+        known.wait(5)
+        return self.google_state()
+
+    def google_cancel(self) -> dict:
+        with self.lock:
+            self.google_sign_in["cancel"].set()
+            self.google_sign_in.update(pending=False, url="", problem="")
+        return self.google_state()
+
+    def google_disconnect(self) -> dict:
+        self.google_cancel()
+        google.disconnect()
+        self._google_changed()
+        return self.google_state()
 
     # ---- the schedule ----
 
@@ -814,6 +888,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(app.folder(query.get("path", [""])[0]))
         elif method == "GET" and path == "/api/memory":
             self._json({"facts": app.store.memory()})
+        elif method == "GET" and path == "/api/google":
+            self._json(app.google_state())
+        elif method == "POST" and path == "/api/google/connect":
+            self._json(app.google_connect())
+        elif method == "POST" and path == "/api/google/cancel":
+            self._json(app.google_cancel())
+        elif method == "POST" and path == "/api/google/disconnect":
+            self._json(app.google_disconnect())
         elif method == "GET" and path == "/api/schedule":
             self._json(app.schedule_state())
         elif method == "POST" and path in ("/api/schedule/done", "/api/schedule/remove", "/api/schedule/seen"):

@@ -1,10 +1,11 @@
 """Who decides whether the assistant may do something: the user's rules, and
 failing those, the user.
 
-Five things are governed: reading a file ("read"), changing one ("write"),
-running a command ("run"), and in the browser clicking something on a web
-site ("click") and typing into one ("type"). For each request the answer is
-allow, ask or deny.
+These things are governed: reading a file ("read"), changing one ("write"),
+running a command ("run"), in the browser clicking something on a web site
+("click") and typing into one ("type"), and reading the user's Google mail
+("mail") and calendar ("calendar"). For each request the answer is allow, ask
+or deny.
 
 Rules come from three places:
 
@@ -31,8 +32,8 @@ A rule in the file looks like this:
 
     [[rule]]
     decision = "allow"            # allow, ask or deny
-    action = "run"                # read, write, run, click or type
-    match = "git status *"        # a command pattern, a path pattern, or a site
+    action = "run"                # read, write, run, click, type, mail or calendar
+    match = "git status *"        # a command pattern, a path pattern, a site, or an account
     project = "/home/me/code/x"   # optional: only when working in this project
     local_only = true             # optional: only while a local model is in use
 
@@ -49,6 +50,9 @@ Sites: "example.org" covers that site and every name under it, such as
 www.example.org, and "*" covers every site. A rule for a site says nothing
 about what is clicked or typed there, so allow one only for sites where
 nothing much can go wrong, and see tools.py for what is asked regardless.
+
+Accounts: for mail and calendar the match is the address of the Google
+account, such as me@gmail.com, or "*". Both are only ever read.
 
 Approvals given under a local model are saved as local_only: nothing was said
 about sending that file or that command's output to a cloud provider.
@@ -67,8 +71,9 @@ from pathlib import Path
 from private_ai.providers import config_path
 
 # outside: run a command outside the sandbox that commands are otherwise confined to (sandbox.py).
-ACTIONS = ("read", "write", "run", "outside", "click", "type")
+ACTIONS = ("read", "write", "run", "outside", "click", "type", "mail", "calendar")
 SITE_ACTIONS = ("click", "type")
+ACCOUNT_ACTIONS = ("mail", "calendar")
 COMMAND_ACTIONS = ("run", "outside")
 DECISIONS = ("allow", "ask", "deny")
 TRUST_LEVELS = ("ask", "project", "all")
@@ -193,6 +198,10 @@ def _site_matches(pattern: str, host: str) -> bool:
     return pattern == "*" or fnmatchcase(host, pattern) or fnmatchcase(host, "*." + pattern)
 
 
+def _account_matches(pattern: str, account: str) -> bool:
+    return pattern.strip() == "*" or pattern.strip().lower() == account.lower()
+
+
 def _command_matches(pattern: str, part: str) -> bool:
     if pattern == "*":
         return True
@@ -290,7 +299,11 @@ class Policy:
             if rule.action == action or (action == "outside" and rule.action == "run" and rule.decision != "allow")
         ]
         if action not in COMMAND_ACTIONS:
-            matches = _site_matches if action in SITE_ACTIONS else self._path_matches
+            matches = (
+                _site_matches if action in SITE_ACTIONS
+                else _account_matches if action in ACCOUNT_ACTIONS
+                else self._path_matches
+            )
             for decision in ("deny", "ask", "allow"):
                 for rule in rules:
                     if rule.decision == decision and matches(rule.match, target):
@@ -317,7 +330,7 @@ class Policy:
     def wider(self, action: str, target: str) -> list[str]:
         """Patterns that, if approved, would cover this request and others like
         it. Empty when the request is one that should only ever be approved once."""
-        if action in SITE_ACTIONS:
+        if action in SITE_ACTIONS or action in ACCOUNT_ACTIONS:
             return [target]
         if action not in COMMAND_ACTIONS:
             path = Path(target)

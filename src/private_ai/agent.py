@@ -17,7 +17,7 @@ from private_ai import identity, redact, schedule
 from private_ai.client import ProviderError, chat, chat_stream, check_model, context_window, local_models, reply_room
 from private_ai.providers import Provider, config_path
 from private_ai.store import Store
-from private_ai.tools import UI, Stopped, Toolbox, urls_in
+from private_ai.tools import CALENDAR_PREFIX, MAIL_PREFIX, UI, Stopped, Toolbox, urls_in
 
 MAX_TOOL_ROUNDS = 25
 MAX_CODING_ROUNDS = 100
@@ -356,6 +356,8 @@ class Agent:
             content = m.get("content") or ""
             if m["role"] == "user" or (m["role"] == "tool" and content.startswith(("Web search results", "News headlines"))):
                 self.toolbox.known_urls |= urls_in(content)
+            if m["role"] == "tool" and content.startswith((MAIL_PREFIX, CALENDAR_PREFIX)):
+                self.toolbox.outside_seen = True  # mail read earlier is still in front of the model
 
     def _use_folders(self) -> None:
         """The conversation says which folders may be read; an interface may have changed that."""

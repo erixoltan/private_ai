@@ -200,6 +200,11 @@ def main(argv: list[str] | None = None) -> int:
     p_browser.add_argument(
         "--look", action="store_true", help="instead, print the page as the assistant sees it when using it, with numbers"
     )
+    p_google = sub.add_parser(
+        "google", help="connect your Google account, so the assistant can read (never change) your mail and calendar"
+    )
+    p_google.add_argument("--disconnect", action="store_true", help="forget the sign-in and ask Google to cancel it")
+    p_google.add_argument("--again", action="store_true", help="sign in again, for example with another account")
     p_search = sub.add_parser("search", help="run one web search and print the results (a test of a search service)")
     p_search.add_argument("query")
     p_search.add_argument("--with", dest="backend", metavar="NAME", help="search service to use (default: the one chat uses)")
@@ -317,6 +322,27 @@ def main(argv: list[str] | None = None) -> int:
             return browser.open_window(args.url)
         except browser.FetchError as e:
             print(f"error: {e}", file=sys.stderr)
+            return 1
+    if args.command == "google":
+        from private_ai import google
+
+        try:
+            if args.disconnect:
+                print("Disconnected." if google.disconnect() else "No Google account was connected.")
+                return 0
+            connected = google.account()
+            if connected and not args.again:
+                print(f"Connected: {connected} (mail and calendar, reading only)")
+                print("To sign in again: private-ai google --again. To stop: private-ai google --disconnect")
+                return 0
+            print(f"Connected: {google.connect()} (mail and calendar, reading only)")
+            print("Start private-ai again for the assistant to have it.")
+            return 0
+        except ProviderError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            print("\nNot connected.", file=sys.stderr)
             return 1
     if args.command == "search":
         try:

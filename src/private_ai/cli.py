@@ -208,6 +208,12 @@ def main(argv: list[str] | None = None) -> int:
     p_browser.add_argument(
         "--look", action="store_true", help="instead, print the page as the assistant sees it when using it, with numbers"
     )
+    p_extension = sub.add_parser(
+        "extension",
+        help="set up the browser extension that sends the assistant a page you are looking at in your own browser",
+    )
+    p_extension.add_argument("--new-key", action="store_true", help="replace the key, so the old one stops working")
+    p_extension.add_argument("--list", action="store_true", help="list the pages sent so far")
     p_google = sub.add_parser(
         "google", help="connect your Google account, so the assistant can read (never change) your mail and calendar"
     )
@@ -366,6 +372,33 @@ def main(argv: list[str] | None = None) -> int:
         except browser.FetchError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
+    if args.command == "extension":
+        from pathlib import Path
+
+        from private_ai.store import Store
+
+        store = Store()
+        if args.list:
+            for c in store.list_captures():
+                print(f"{c['date']}  {c['chars']:>7}  {c['title'] or c['url'] or '(no title)'}\n{'':18}{c['path']}")
+            return 0
+        key = store.capture_key(create=True, new=args.new_key)
+        folder = Path(__file__).with_name("extension")
+        print(
+            "The private_ai button for your own browser. It sends the assistant the page you are looking at,\n"
+            "as text, when you press it and at no other time. It never clicks, types or posts.\n\n"
+            f"1. Load the extension from this folder:\n     {folder}\n"
+            "   Chrome or Chromium: open chrome://extensions, turn on Developer mode, press Load unpacked.\n"
+            "   Firefox: open about:debugging#/runtime/this-firefox, press Load Temporary Add-on, choose\n"
+            "   manifest.json. Firefox forgets it when it closes, so Chrome or Chromium is less trouble.\n"
+            "2. Press its button (pin it from the puzzle-piece menu) and paste this key:\n"
+            f"     {key}\n"
+            "3. Keep private_ai running: `private-ai app` or `private-ai web`.\n\n"
+            "Then, on any page: press the button, send the page or the text you selected, and ask the\n"
+            "assistant about it.\n"
+            f"Pages sent are kept as text files in {store.captures}"
+        )
+        return 0
     if args.command == "google":
         from private_ai import google
 

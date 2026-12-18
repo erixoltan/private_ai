@@ -11,6 +11,18 @@ is built so that nobody but the person who started it can use it:
 * The page loads nothing from the internet, and a content security policy
   makes the browser enforce that.
 
+There is one door besides the page's: /capture, where the browser extension
+(the extension folder) hands over a page the user is looking at in their own
+browser. It is shut until the user asks for a key with `private-ai extension`.
+
+* It needs that key, which the user copies into the extension, and not the
+  page's secret, which changes with every start.
+* The key lets a page be handed in and nothing else: nothing can be read with
+  it, and nothing is started. What is handed in is kept as a file (see
+  store.py) for the assistant to read when the user asks it to.
+* A web site's page cannot use it, key or no key: only a request from a
+  browser extension, or from no page at all, is answered.
+
 Work goes on in the background for as long as the server runs:
 
 * A reply keeps being generated if the browser tab goes away, and is saved
@@ -52,6 +64,9 @@ STATIC_TYPES = {"index.html": "text/html", "app.js": "text/javascript", "markdow
 COOKIE = "private_ai_token"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 MAX_BODY = 1_000_000
+MAX_CAPTURE_BODY = 2_000_000
+MAX_CAPTURE_CHARS = 400_000  # of one page sent from the user's browser
+EXTENSION_ORIGINS = ("chrome-extension://", "moz-extension://")
 MAX_FOLDERS = 20  # a coding task may read besides its project
 MAX_FOLDER_OPTIONS = 40  # offered to complete a folder being typed
 
@@ -873,9 +888,9 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, data, status: int = 200) -> None:
         self._send(status, json.dumps(data).encode(), "application/json")
 
-    def _body(self) -> dict:
+    def _body(self, limit: int = MAX_BODY) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY:
+        if length > limit:
             raise ApiError(413, "request too large")
         try:
             data = json.loads(self.rfile.read(length) or b"{}")
@@ -900,6 +915,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.server.use_ticket(query["ticket"][0]):
                     raise ApiError(403, "That link has been used or is out of date. Open private_ai again.")
                 return self._welcome()
+            if url.path == "/capture":
+                return self._capture(method)
             if not self._allowed():
                 raise ApiError(403, "Open the link printed in the terminal where private-ai web is running.")
             if method == "POST" and url.path == "/api/ticket":
@@ -913,6 +930,46 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(e)}, e.status)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _capture(self, method: str) -> None:
+        """A page handed in by the browser extension. See the top of this file for who may."""
+        origin = self.headers.get("Origin") or ""
+        # An extension's own pages are let read the answer. Nothing is said to any other page.
+        cors = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"} if origin.startswith(EXTENSION_ORIGINS) else {}
+        try:
+            if self.headers.get("Host", "").rsplit(":", 1)[0] not in LOCAL_HOSTS or (origin and not cors):
+                raise ApiError(403, "Only the private_ai browser extension can send a page.")
+            if method == "OPTIONS":  # a browser asking, before it sends, whether it may
+                allow = {
+                    "Access-Control-Allow-Methods": "GET, POST",
+                    "Access-Control-Allow-Headers": "authorization, content-type",
+                    "Access-Control-Allow-Private-Network": "true",
+                    "Access-Control-Max-Age": "600",
+                }
+                return self._send(204, b"", "text/plain", {**cors, **allow})
+            key = self.app.store.capture_key()
+            given = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            if not key or not hmac.compare_digest(given.encode(), key.encode()):
+                raise ApiError(403, "The key was not accepted. `private-ai extension` prints the one to use.")
+            if method == "GET":  # the extension checking its key
+                return self._send(200, b'{"ok": true}', "application/json", cors)
+            if method != "POST":
+                raise ApiError(404, "not found")
+            body = self._body(MAX_CAPTURE_BODY)
+            text = body.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ApiError(400, "The page had no text to send.")
+            address = str(body.get("url") or "")
+            capture = self.app.store.save_capture(
+                address if address.startswith(("http://", "https://")) else "",
+                str(body.get("title") or ""),
+                text[:MAX_CAPTURE_CHARS],
+                body.get("selection") is True,
+            )
+            sent = {"ok": True, "id": capture["id"], "chars": capture["chars"], "cut": len(text) > MAX_CAPTURE_CHARS}
+            self._send(200, json.dumps(sent).encode(), "application/json", cors)
+        except ApiError as e:
+            self._send(e.status, json.dumps({"error": str(e)}).encode(), "application/json", cors)
 
     def _route(self, method: str, path: str, query: dict) -> None:
         app = self.app
@@ -1053,6 +1110,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self._handle("DELETE")
+
+    def do_OPTIONS(self):
+        self._handle("OPTIONS")
 
 
 TICKET_SECONDS = 60

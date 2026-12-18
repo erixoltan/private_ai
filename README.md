@@ -592,6 +592,59 @@ Then in `~/.config/private_ai/config.toml`:
     [news]                              # optional: your own feeds instead of the built-in four
     feeds = ["https://feeds.bbci.co.uk/news/world/rss.xml"]
 
+## Pages from your own browser
+
+Some sites are only worth reading signed in, with a person at the controls,
+and turn a program away: Reddit, Facebook, X and the like. For those the
+assistant does not browse at all. You do, in your everyday browser, and a
+small extension hands it the page you are looking at when you say so.
+
+    private-ai extension          # how to install it, and the key it needs
+    private-ai extension --list   # the pages sent so far
+
+Setting it up, once:
+
+1. Run `private-ai extension`. It prints a folder and a key.
+2. In Chrome or Chromium open `chrome://extensions`, turn on Developer mode,
+   press Load unpacked and choose that folder. (Firefox can load it too, from
+   `about:debugging`, but forgets it each time Firefox closes.)
+3. Press the private_ai button in the toolbar and paste the key.
+
+Using it: with private_ai running (`private-ai app` or `private-ai web`), go
+to any page, open what you want read, and press the button. It shows how much
+text there is and offers to send the whole page, or only the text you have
+selected. Then ask the assistant: "what do you make of the thread I sent?"
+
+* **It reads only when you press the button.** The extension asks the browser
+  for the page in front of you at that moment and for nothing else. It has no
+  access to other tabs, your history or your passwords, and nothing of it
+  runs in a page you have not pointed it at.
+* **It sends what is on the page as you see it**, as text: replies you
+  opened, what you scrolled far enough to load, a post you are drafting.
+  Hidden parts, and what is typed into password and other one-line fields,
+  are left out. A site that only keeps on the page what is near the screen
+  (X does) gives only that.
+* **It goes to this computer and nowhere else**: to private_ai on 127.0.0.1.
+  The site sees nothing different from a person reading.
+* **It never acts.** It cannot click, type, post or reply, and neither can
+  the assistant through it. The assistant suggests; you do.
+* **The key only lets a page in.** Nothing can be read or started with it,
+  and a web site's own page cannot use it. Until you run `private-ai
+  extension` there is no key and the door is shut. `--new-key` replaces it.
+* **Each page is kept as a text file** in
+  `~/.local/share/private_ai/captures/`, named by date, site and title, with
+  its address and the time at the top. They are yours to read, copy into
+  your notes, or delete. The assistant can list and search them later.
+* **A cloud model is asked about.** With a model on this machine a page you
+  sent is read straight away. With a cloud provider you are asked first, and
+  told where it would go: a page you are signed in to may hold other
+  people's posts and your own messages.
+* **What is on such a page is other people's writing**, so it is treated as
+  mail is: marked as untrusted, and once one has been read in a
+  conversation, nothing is kept in memory or the schedule and no web search
+  is sent without your seeing it first. An address found in it is asked about
+  before it is opened.
+
 ## Research
 
 The research agent takes a topic and works through five steps:

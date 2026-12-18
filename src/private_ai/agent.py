@@ -17,7 +17,7 @@ from private_ai import assessment, identity, redact, schedule
 from private_ai.client import ProviderError, chat, chat_stream, check_model, context_window, local_models, reply_room, retention_line
 from private_ai.providers import Provider, config_path
 from private_ai.store import Store
-from private_ai.tools import CALENDAR_PREFIX, MAIL_PREFIX, UI, Stopped, Toolbox, urls_in
+from private_ai.tools import CALENDAR_PREFIX, CAPTURE_PREFIX, MAIL_PREFIX, UI, Stopped, Toolbox, urls_in
 
 MAX_TOOL_ROUNDS = 25
 MAX_CODING_ROUNDS = 100
@@ -56,6 +56,15 @@ When a question needs depth, many sources or a written report, use
 `start_research` instead of searching yourself. Before researching or
 searching for something, check whether a saved report already covers it, with
 `find_research`.
+
+The user can send you a page from their own browser, as it is on their screen,
+with the private_ai button there: a capture. It is how you see sites they are
+signed in to, such as social media. When they speak of a page they sent or
+are looking at ("this thread", "what I have open"), read it with
+`read_capture`, which gives the latest unless you name another;
+`find_captures` lists and searches earlier ones. You see only what they send,
+and you cannot click, post or reply on those sites: say what you suggest, and
+the user does it. {captures}
 
 Research reports saved on this computer:
 {reports}
@@ -356,13 +365,17 @@ class Agent:
             content = m.get("content") or ""
             if m["role"] == "user" or (m["role"] == "tool" and content.startswith(("Web search results", "News headlines"))):
                 self.toolbox.known_urls |= urls_in(content)
-            if m["role"] == "tool" and content.startswith((MAIL_PREFIX, CALENDAR_PREFIX)):
-                self.toolbox.outside_seen = True  # mail read earlier is still in front of the model
+            if m["role"] == "tool" and content.startswith((MAIL_PREFIX, CALENDAR_PREFIX, CAPTURE_PREFIX)):
+                self.toolbox.outside_seen = True  # mail or a page read earlier is still in front of the model
 
     def _use_folders(self) -> None:
         """The conversation says which folders may be read; an interface may have changed that."""
         named = self.conversation.get("folders", []) if self.coding else []
         self.toolbox.policy.folders = [Path(f) for f in named]
+
+    def _captures_line(self) -> str:
+        latest = self.store.latest_capture()
+        return f"The latest one arrived on {latest}." if latest else "None has been sent yet."
 
     def _system_message(self) -> dict:
         facts = self.store.memory()
@@ -370,6 +383,7 @@ class Agent:
             date=time.strftime("%A, %B %-d, %Y"),
             year=time.strftime("%Y"),
             cwd=self.toolbox.cwd,
+            captures=self._captures_line(),
             memory="\n".join(f"- {f}" for f in facts) or "(nothing yet)",
             reports="\n".join(
                 f"- {j['topic']} ({time.strftime('%Y-%m-%d', time.localtime(j['created']))})"

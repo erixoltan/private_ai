@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; }
+body { font: 14px/1.4 system-ui, sans-serif; width: 320px; margin: 0; padding: 12px; }
+p { margin: 0 0 10px; }
+#title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button { font: inherit; display: block; width: 100%; padding: 8px; margin: 0 0 8px; cursor: pointer; }
+button.link { display: inline; width: auto; padding: 0; margin: 0; border: 0; background: none; color: inherit; text-decoration: underline; }
+label { display: block; margin: 0 0 10px; }
+input { font: inherit; display: block; width: 100%; box-sizing: border-box; padding: 6px; margin-top: 3px; }
+code { font-size: 13px; }
+.foot { font-size: 12px; opacity: 0.75; margin: 4px 0 0; }
+[role=status]:empty { display: none; }
+.bad { color: #b3261e; }
+@media (prefers-color-scheme: dark) { .bad { color: #f2b8b5; } }

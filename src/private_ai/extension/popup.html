@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>private_ai</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<section id="send" hidden>
+  <p id="title"></p>
+  <button id="send-selection" hidden></button>
+  <button id="send-page" hidden></button>
+  <p id="status" role="status"></p>
+  <p class="foot"><button id="open-setup" class="link">Settings</button></p>
+</section>
+
+<section id="setup" hidden>
+  <p>Paste the key that <code>private-ai extension</code> prints in a terminal.</p>
+  <label>Key <input id="key" type="password" autocomplete="off" spellcheck="false"></label>
+  <label>Ports to look for private_ai on <input id="ports" type="text" spellcheck="false"></label>
+  <button id="save">Save</button>
+  <p id="setup-status" role="status"></p>
+  <p class="foot">Nothing is sent until you press a Send button, and only to this computer (127.0.0.1).</p>
+</section>
+
+<script src="extract.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

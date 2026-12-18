@@ -5,6 +5,8 @@
         conversations/<id>.json          one file per conversation
         changes/<id>.json                files the assistant changed in it, as they were (see changes.py)
         pages/<hash>.json                web pages the agent has read, with address and date
+        captures/<when>-<name>.md        pages the user sent from their own browser (see web.py), as text
+        capture.key                      what the browser extension must show to send one
         research/<id>.json               research reports, with their notes and sources
         schedule.json                    tasks and events (see schedule.py)
 
@@ -68,6 +70,9 @@ class Store:
         self.pages.mkdir(exist_ok=True, mode=0o700)
         self.research = self.root / "research"
         self.research.mkdir(exist_ok=True, mode=0o700)
+        self.captures = self.root / "captures"
+        self.captures.mkdir(exist_ok=True, mode=0o700)
+        self.capture_key_path = self.root / "capture.key"
         self.memory_path = self.root / "memory.md"
         self.schedule = Schedule(self.root / "schedule.json")
 
@@ -263,6 +268,103 @@ class Store:
                     }
                 )
         hits.sort(key=lambda h: (h["score"], h["fetched"]), reverse=True)
+        return hits[:limit]
+
+    # ---- pages the user sent from their own browser ----
+    #
+    # Each is a text file a person can read, keep or delete: a few lines saying
+    # what it is, a line of dashes, and the page as it was on their screen.
+
+    def capture_key(self, create: bool = False, new: bool = False) -> str | None:
+        """The secret the browser extension shows when it sends a page. There
+        is none, and so nothing can be sent, until the user asks for one."""
+        if not new:
+            try:
+                return self.capture_key_path.read_text(encoding="utf-8").strip() or None
+            except OSError:
+                if not create:
+                    return None
+        key = secrets.token_urlsafe(24)
+        _write_private(self.capture_key_path, key + "\n")
+        return key
+
+    def save_capture(self, url: str, title: str, text: str, selection: bool = False) -> dict:
+        """Keep a page, or the part of one the user selected. Returns it as load_capture would."""
+        now = time.time()
+        one_line = lambda s: " ".join(str(s).split())  # noqa: E731
+        url, title = one_line(url)[:2000], one_line(title)[:300]
+        text = "\n".join(line.rstrip() for line in str(text).replace("\r", "").split("\n")).strip()
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+        while any(self.captures.glob(f"{stamp}*.md")):  # two in one second
+            stamp = f"{stamp[:15]}{secrets.token_hex(1)}"
+        name = re.sub(r"[^a-z0-9]+", "-", f"{url.split('://')[-1].split('/')[0]} {title}".lower()).strip("-")[:60]
+        head = [
+            f"title: {title}",
+            f"address: {url}",
+            f"captured: {time.strftime('%Y-%m-%d %H:%M', time.localtime(now))}",
+            f"part: {'selection' if selection else 'page'}",
+        ]
+        path = self.captures / (f"{stamp}-{name}.md" if name else f"{stamp}.md")
+        _write_private(path, "---\n" + "\n".join(head) + "\n---\n\n" + text + "\n")
+        return self._read_capture(path)
+
+    @staticmethod
+    def _read_capture(path: Path) -> dict | None:
+        try:
+            top, rule, text = path.read_text(encoding="utf-8").removeprefix("---\n").partition("\n---\n")
+        except (OSError, ValueError):
+            return None
+        if not rule:
+            return None
+        head = {key.strip(): value.strip() for key, _, value in (line.partition(":") for line in top.splitlines())}
+        text = text.strip()
+        return {
+            "id": "-".join(path.stem.split("-")[:2]),  # the date and time it starts with
+            "path": str(path),
+            "title": head.get("title", ""),
+            "url": head.get("address", ""),
+            "date": head.get("captured", ""),
+            "selection": head.get("part") == "selection",
+            "chars": len(text),
+            "text": text,
+        }
+
+    def list_captures(self) -> list[dict]:
+        """Every capture, newest first. A file the user has edited out of shape is passed over."""
+        found = (self._read_capture(path) for path in sorted(self.captures.glob("*.md"), reverse=True))
+        return [capture for capture in found if capture]
+
+    def latest_capture(self) -> str | None:
+        """When the newest capture arrived, as its file's name says, or None if there is none."""
+        newest = max((path.name for path in self.captures.glob("*.md")), default="")
+        try:
+            return time.strftime("%Y-%m-%d %H:%M", time.strptime(newest[:15], "%Y%m%d-%H%M%S"))
+        except ValueError:
+            return None
+
+    def load_capture(self, capture_id: str = "") -> dict | None:
+        """One capture by its id, or the newest when none is given."""
+        capture_id = capture_id.strip().strip("[]")
+        if capture_id and not re.fullmatch(r"[\w-]+", capture_id):
+            return None
+        for path in sorted(self.captures.glob(f"{capture_id}*.md" if capture_id else "*.md"), reverse=True):
+            capture = self._read_capture(path)
+            if capture and (not capture_id or capture["id"] == capture_id):
+                return capture
+        return None
+
+    def search_captures(self, query: str, limit: int = 8) -> list[dict]:
+        """Captures that mention the query's words, best match first, each with an excerpt around the first match."""
+        words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
+        hits = []
+        for capture in self.list_captures() if words else []:
+            lower = f"{capture['title']}\n{capture['url']}\n{capture['text']}".lower()
+            score = sum(w in lower for w in words)
+            if score:
+                text = capture.pop("text")
+                at = max(0, min((text.lower().find(w) for w in words if w in text.lower()), default=0) - 200)
+                hits.append({**capture, "score": score, "excerpt": text[at : at + 600]})
+        hits.sort(key=lambda h: (h["score"], h["id"]), reverse=True)
         return hits[:limit]
 
     # ---- research reports ----

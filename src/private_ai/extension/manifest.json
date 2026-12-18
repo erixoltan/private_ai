@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "private_ai",
+  "version": "0.1.0",
+  "description": "Sends the page you are looking at, as text, to private_ai on this computer. Only when you press its button.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "action": {
+    "default_title": "Send this page to private_ai",
+    "default_popup": "popup.html"
+  }
+}

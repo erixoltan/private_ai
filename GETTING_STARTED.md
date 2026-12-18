@@ -156,6 +156,7 @@ start research, and see your schedule.
     private-ai research "a topic"          # a report with sources
     private-ai agenda                      # your schedule
     private-ai browser                     # sign the assistant's own browser in to sites it should read
+    private-ai extension                   # a button for your own browser that sends it the page you are on
 
 Each is described in the [README](README.md).
 

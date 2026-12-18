@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -436,6 +437,38 @@ class WebTest(unittest.TestCase):
         self.assertEqual((by_name["nokey"]["local"], by_name["nokey"]["ready"]), (False, False))
         self.assertEqual(self.get_json("/api/models?provider=nokey")[0], 400)
         self.assertEqual(self.get_json("/api/models?provider=fake")[1], {"models": ["glm", "x/routers/Kimi-1", "x/models/kimi-2", "m"]})
+
+    def test_assessment(self):
+        _, found = self.get_json("/api/assessment?provider=fake&model=m&conversation=")
+        self.assertEqual(found["overall"]["privacy"]["level"], 5)
+        self.assertTrue(found["line"].startswith("Privacy 5/5"))
+        self.assertIn("5", found["levels"]["smart"])
+        self.assertEqual(self.get_json("/api/assessment?provider=nokey&model=m&conversation=")[0], 400)
+        self.assertEqual(self.get_json("/api/assessment?provider=fake&model=m&conversation=none")[0], 404)
+
+    def test_notes_are_saved_and_read_by_a_model_in_the_background(self):
+        answer = {"summary": "All good.", "changes": [], "other": [], "issues": []}
+        with unittest.mock.patch("private_ai.assessor.chat", lambda *a, **kw: {"content": json.dumps(answer)}):
+            setup = {"provider": "fake", "model": "m", "conversation": ""}
+            status, found = self.get_json("/api/assessment", method="POST", body={**setup, "notes": "Backed up nightly."})
+            self.assertEqual((status, found["notes"]), (200, "Backed up nightly."))
+            for _ in range(100):
+                _, found = self.get_json("/api/assessment?provider=fake&model=m&conversation=")
+                if found["ai"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+        self.assertEqual(found["ai"]["status"], "done")
+        self.assertIn("All good.", found["ai_line"])
+        self.assertEqual((self.store.root / "privacy.md").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.get_json("/api/assessment", method="POST", body={**setup, "notes": "x" * 30_000})[0], 400)
+
+    def test_retention_is_reported_for_bedrock_and_empty_for_others(self):
+        self.assertEqual(self.get_json("/api/retention?provider=fake&model=m")[1], {"text": ""})
+        self.assertEqual(self.get_json("/api/retention?provider=nokey&model=m")[0], 400)
+        url = "https://bedrock-runtime.us-east-2.amazonaws.com/openai/v1"
+        self.app.providers["zdr"] = Provider(name="zdr", base_url=url, api_key="k", type="bedrock")
+        with unittest.mock.patch("private_ai.client._request", lambda *a, **kw: {"mode": "none"}):
+            self.assertIn("none: zero retention", self.get_json("/api/retention?provider=zdr&model=m")[1]["text"])
 
 
 class TurnTest(unittest.TestCase):

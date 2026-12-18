@@ -39,10 +39,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from datetime import datetime
 
-from private_ai import changes, google, research, sandbox, schedule, search
+from private_ai import assessment, assessor, changes, google, research, sandbox, schedule, search
 from private_ai.approvals import chosen_folder, find_project
 from private_ai.agent import Agent, pick_model, ready
-from private_ai.client import ProviderError, local_models
+from private_ai.client import ProviderError, local_models, retention_line
 from private_ai.providers import Provider
 from private_ai.store import Store
 from private_ai.tools import Stopped
@@ -261,6 +261,7 @@ class App:
             "providers": [
                 {
                     "name": p.name,
+                    "type": p.type,
                     "local": p.is_local,
                     "ready": not p.needs_key or bool(p.api_key),
                     "model": p.model,
@@ -622,6 +623,49 @@ class App:
         except ProviderError as e:
             raise ApiError(502, str(e)) from None
 
+    def retention(self, provider_name: str, model: str) -> dict:
+        """What AWS reports about keeping this connection's prompts; empty text for other providers."""
+        return {"text": retention_line(self._provider(provider_name), model or None)}
+
+    def assessment(self, provider_name: str, model: str, conversation_id: str, notes: str | None = None, now: bool = False) -> dict:
+        """How private, safe, available and smart this setup is. See assessment.py.
+
+        When the user's notes have not been read for this setup, or with now, a
+        model is set to reading them, and the page asks again. notes: what the
+        user has written, to save first."""
+        provider = self._provider(provider_name)
+        model = model or provider.model
+        if not model:
+            raise ApiError(400, "no model chosen")
+        conversation = None
+        if conversation_id:
+            turn = self._running(conversation_id)
+            try:
+                conversation = self.agents[conversation_id].conversation if turn else self.store.load(conversation_id)
+            except (OSError, ValueError):
+                raise ApiError(404, "no such conversation") from None
+        free = bool(conversation_id) and self.free_commands(conversation_id)
+        try:
+            if notes is not None:
+                assessor.write_notes(self.store, notes)
+        except (assessor.AssessorError, OSError) as e:
+            raise ApiError(400, str(e)) from None
+
+        def assess(with_ai: bool) -> dict:
+            return assessment.assess(provider, model, self.store, self.trust, conversation, free, with_ai=with_ai)
+
+        found = assess(True)
+        if found["ai"]["status"] == "needed" or now and found["ai"]["status"] != "none":
+            assessor.start(assess(False), self.store, provider, model, self.providers)
+            found = assess(True)
+        return {
+            **found,
+            "line": assessment.status_line(found),
+            "ai_line": assessment.ai_line(found),
+            "levels": assessment.LEVELS,
+            "notes": assessor.read_notes(self.store),
+        }
+
     def _provider(self, name: str) -> Provider:
         if name not in self.providers:
             raise ApiError(400, f"unknown provider '{name}'")
@@ -884,6 +928,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(app.activity())
         elif method == "GET" and path == "/api/models":
             self._json(app.models(query.get("provider", [""])[0]))
+        elif method == "GET" and path == "/api/assessment":
+            self._json(app.assessment(*(query.get(k, [""])[0] for k in ("provider", "model", "conversation"))))
+        elif method == "POST" and path == "/api/assessment":
+            body = self._body()
+            asked = (str(body.get(k) or "") for k in ("provider", "model", "conversation"))
+            self._json(app.assessment(*asked, notes=str(body.get("notes", "")), now=True))
+        elif method == "GET" and path == "/api/retention":
+            self._json(app.retention(query.get("provider", [""])[0], query.get("model", [""])[0]))
         elif method == "GET" and path == "/api/folder":
             self._json(app.folder(query.get("path", [""])[0]))
         elif method == "GET" and path == "/api/memory":

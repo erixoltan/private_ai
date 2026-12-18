@@ -390,9 +390,32 @@ class AgentTest(unittest.TestCase):
         self.agent(other, first.conversation, self.cloud("other")).send("and elsewhere")
         self.assertEqual(len(other.questions), 1)
         self.assertIn("has been with cloudy.", other.questions[0])
+        self.assertNotIn("retention", other.questions[0])
         home = FakeUI()
         self.agent(home, first.conversation).send("now at home")
         self.assertEqual(home.questions, [])
+
+    def test_the_question_says_what_a_bedrock_connection_keeps(self):
+        FakeModel.script = ["a"]
+        first = self.agent(FakeUI())
+        first.send("hello")
+        ui = FakeUI(answers=["n"])
+        with unittest.mock.patch("private_ai.agent.retention_line", lambda provider, model: "data retention aws_review: kept"):
+            with self.assertRaises(ProviderError):
+                self.agent(ui, first.conversation, self.cloud("fable")).send("carry on")
+        self.assertIn("fable: data retention aws_review: kept", ui.questions[0])
+
+    def test_where_a_conversation_has_been_is_saved_with_it(self):
+        FakeModel.script = ["a", "b"]
+        agent = self.agent(FakeUI())
+        agent.send("hello")
+        reached = self.store.load(agent.conversation["id"])["reached"]
+        self.assertEqual((reached["level"], reached["complete"]), (5, True))
+        old = self.store.load(agent.conversation["id"])
+        del old["reached"]  # as saved by an earlier version
+        agent = self.agent(FakeUI(), old)
+        agent.send("more")
+        self.assertFalse(agent.conversation["reached"]["complete"])
 
     # ---- a model that is stuck ----
 

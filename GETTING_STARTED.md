@@ -81,7 +81,9 @@ A typical file for a machine without a GPU:
     model = "accounts/fireworks/models/glm-5p3-flash"   # optional: this is the built-in default
 
 Top-level lines such as `default_provider` and the keys must come before the
-first `[section]`. Leave out any provider you do not use.
+first `[section]`. Leave out any provider you do not use. You can also have
+several connections to one provider, with different keys and privacy settings:
+see "Several connections to one provider" in the README.
 
 The file holds secrets, so make it readable by you alone:
 

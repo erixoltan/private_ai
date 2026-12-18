@@ -22,19 +22,52 @@ Configuration lives only on this machine:
     [providers.my_server]                # any OpenAI-compatible endpoint
     base_url = "http://localhost:8080/v1"
 
+There can be several connections to one provider, each with its own name, key
+and settings. "type" says which built-in provider it is a connection to:
+
+    [providers.bedrock_zdr]              # the name to use it by
+    type = "bedrock"
+    api_key = "..."                      # or key_env = "MY_NAME"; without either, the type's own key
+    region = "us-east-2"
+    endpoint = "runtime"                 # Bedrock only: "mantle" (default) or "runtime"
+    retention = "none"                   # Bedrock only: the most data retention you accept
+    model = "us.anthropic.claude-opus-5-5"
+
+"retention" is a limit this program enforces: it asks AWS for the setting in
+effect and sends nothing while that keeps more than the limit, or cannot be read
+(see client.check_retention).
+
 An API key in the environment (see ``key_env``) takes precedence over the file.
-A provider entry may also set ``api_key`` directly.
+A provider entry may also set ``api_key`` directly. A connection with a "type"
+and a key of its own uses only that one: the type's key, in the environment or
+the file, never replaces it.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import stat
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
+
+
+# Amazon Bedrock's data retention modes, from the least kept to the most.
+# "default" is each model's own policy. "aws_review" lets AWS keep prompts and
+# replies for up to 30 days and review them, for the models that require it.
+# "provider_data_share" is an older name AWS treats much the same.
+RETENTION_MODES = ("none", "default", "aws_review", "provider_data_share")
+_BEDROCK_HOST = re.compile(r"bedrock-(?:(runtime)\.([a-z0-9-]+)\.amazonaws\.com|(mantle)\.([a-z0-9-]+)\.api\.aws)")
+
+
+def bedrock_target(base_url: str) -> tuple[str, str] | None:
+    """("runtime" or "mantle", Region) when this is an Amazon Bedrock endpoint."""
+    parts = urlsplit(base_url)
+    m = _BEDROCK_HOST.fullmatch(parts.hostname or "") if parts.scheme == "https" else None
+    return (m[1] or m[3], m[2] or m[4]) if m else None
 
 
 @dataclass(frozen=True)
@@ -53,6 +86,10 @@ class Provider:
     # verify these claims; the URL is here so the user can.
     policy_url: str | None = None
     policy_note: str | None = None
+    # The built-in provider this is a connection to. None: an endpoint of the user's own.
+    type: str | None = None
+    # Bedrock only: the most data retention the user accepts. None: no limit, only reported.
+    retention: str | None = None
 
     @property
     def is_local(self) -> bool:
@@ -68,6 +105,16 @@ class Provider:
     @property
     def needs_key(self) -> bool:
         return self.key_env is not None and not self.is_local
+
+
+def _bedrock_url(region: str, endpoint: str) -> str:
+    """bedrock-mantle is the endpoint a Bedrock API key is made for, and lists its own
+    models. bedrock-runtime is older and the only one that accepts cross-Region
+    inference profiles (us.zai.glm-5.4, ...), which some models, Claude Fable 5.2
+    among them, can only be used through."""
+    if endpoint == "runtime":
+        return f"https://bedrock-runtime.{region}.amazonaws.com/openai/v1"
+    return f"https://bedrock-mantle.{region}.api.aws/v1"
 
 
 def _builtin(bedrock_region: str) -> dict[str, Provider]:
@@ -96,12 +143,7 @@ def _builtin(bedrock_region: str) -> dict[str, Provider]:
         ),
         Provider(
             name="bedrock",
-            # bedrock-mantle: the endpoint a Bedrock API key is made for, which lists
-            # its own models and serves Anthropic's. The older bedrock-runtime endpoint
-            # is the only one that accepts cross-Region inference profiles
-            # (us.zai.glm-5.3, ...); to use it, set base_url in the config file to
-            # https://bedrock-runtime.REGION.amazonaws.com/openai/v1
-            base_url=f"https://bedrock-mantle.{bedrock_region}.api.aws/v1",
+            base_url=_bedrock_url(bedrock_region, "mantle"),
             key_env="AWS_BEARER_TOKEN_BEDROCK",  # the name AWS's own tools use
             key_aliases=("BEDROCK_API_KEY",),
             # An open-weights model: AWS keeps prompts for up to 30 days for some
@@ -114,7 +156,7 @@ def _builtin(bedrock_region: str) -> dict[str, Provider]:
             ),
         ),
     ]
-    return {p.name: p for p in providers}
+    return {p.name: replace(p, type=p.name) for p in providers}
 
 
 def config_path() -> Path:
@@ -125,13 +167,26 @@ def config_path() -> Path:
     return Path(base) / "private_ai" / "config.toml"
 
 
+_COPIED = {"base_url", "key_env", "api_key", "model", "context_tokens", "retention"}  # settings that are fields of Provider
+_OTHER_KEYS = {"type", "region", "endpoint"}
+
+
 def config_warnings(path: Path | None = None) -> list[str]:
     """Problems with the config file that the user should know about."""
     path = path or config_path()
-    if os.name == "posix" and path.exists():
-        if path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-            return [f"{path} is readable by other users; run: chmod 600 {path}"]
-    return []
+    if not path.exists():
+        return []
+    warnings = []
+    if os.name == "posix" and path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        warnings.append(f"{path} is readable by other users; run: chmod 600 {path}")
+    with path.open("rb") as f:
+        settings = tomllib.load(f).get("providers", {})
+    for name, entry in settings.items():
+        # A misspelt "retention" or "api_key" would otherwise be a limit or a key that silently does not apply.
+        unknown = sorted(entry.keys() - _COPIED - _OTHER_KEYS)
+        if unknown:
+            warnings.append(f"{path}: provider '{name}' has settings this program does not know: {', '.join(unknown)}")
+    return warnings
 
 
 def default_provider_name(path: Path | None = None) -> str:
@@ -157,20 +212,51 @@ def load_providers(path: Path | None = None) -> dict[str, Provider]:
         or os.environ.get("AWS_DEFAULT_REGION")
         or "us-west-2"
     )
-    providers = _builtin(region)
+    builtin = _builtin(region)
+    providers = dict(builtin)
 
     for name, entry in settings.items():
-        fields = {k: entry[k] for k in ("base_url", "key_env", "api_key", "model", "context_tokens") if k in entry}
-        if name in providers:
-            providers[name] = replace(providers[name], **fields)
+        where = f"{path}: provider '{name}'"
+        kind = entry.get("type") or (name if name in builtin else None)
+        if kind and kind not in builtin:
+            raise ValueError(f"{where}: unknown type '{kind}'; known: {', '.join(builtin)}")
+        if name in builtin and kind != name:
+            raise ValueError(f"{where} is built in and cannot be of type '{kind}'; give the connection another name")
+        fields = {k: entry[k] for k in _COPIED if k in entry}
+        if "endpoint" in entry and (kind != "bedrock" or "base_url" in entry):
+            raise ValueError(f"{where}: endpoint is for Amazon Bedrock connections without a base_url")
+        if kind == "bedrock" and "base_url" not in entry:
+            endpoint = entry.get("endpoint", "mantle")
+            if endpoint not in ("mantle", "runtime"):
+                raise ValueError(f"{where}: endpoint must be mantle or runtime")
+            fields["base_url"] = _bedrock_url(entry.get("region") or region, endpoint)
+        if kind:
+            if name != kind and "key_env" in entry:
+                fields["key_aliases"] = ()  # names for the type's own key, not for this one
+            providers[name] = replace(builtin[kind], name=name, **fields)
         elif "base_url" in fields:
             providers[name] = Provider(name=name, **fields)
         else:
-            raise ValueError(f"{path}: provider '{name}' needs a base_url")
+            raise ValueError(f"{where} needs a type ({', '.join(builtin)}) or a base_url")
+        limit = entry.get("retention")
+        if limit is not None:
+            if limit not in RETENTION_MODES[:3]:
+                raise ValueError(f"{where}: retention must be one of: {', '.join(RETENTION_MODES[:3])}")
+            if not bedrock_target(providers[name].base_url):
+                raise ValueError(f"{where}: retention can be checked only on Amazon Bedrock's own endpoints")
 
-    for name, p in providers.items():
-        # Key lookup order: environment, top-level NAME = "..." in the file, then api_key.
-        names = ((p.key_env,) if p.key_env else ()) + p.key_aliases
-        named_key = next((v for n in names for v in (os.environ.get(n), config.get(n)) if v), None)
-        providers[name] = replace(p, base_url=p.base_url.rstrip("/"), api_key=named_key or p.api_key)
+    for name, p in providers.items():  # built-in ones first, so a type's own key is known before it is shared
+        own = settings.get(name, {})
+        if p.type in (None, name) or "key_env" in own:
+            # Key lookup order: environment, top-level NAME = "..." in the file, then api_key.
+            names = ((p.key_env,) if p.key_env else ()) + p.key_aliases
+            api_key = next((v for n in names for v in (os.environ.get(n), config.get(n)) if v), None) or p.api_key
+        elif "api_key" in own:
+            api_key = p.api_key
+        else:
+            api_key = providers[p.type].api_key
+        p = replace(p, base_url=p.base_url.rstrip("/"), api_key=api_key)
+        if p.type == "ollama" and not p.is_local:
+            p = replace(p, policy_note=None)  # it says prompts stay on this machine
+        providers[name] = p
     return providers

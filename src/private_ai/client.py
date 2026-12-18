@@ -10,6 +10,8 @@ Privacy properties this module is responsible for:
 * A provider on this machine is only allowed to run models that really are
   local. Ollama can hold "cloud" models that it silently relays to ollama.com;
   those are refused here, so "local" always means local.
+* A Bedrock connection with a "retention" limit sends no prompt unless AWS
+  reports a data retention setting within that limit: see check_retention.
 * Nothing is sent except what the caller passes in: no telemetry, no
   identifying headers.
 
@@ -25,14 +27,17 @@ import http.client
 import json
 import re
 import socket
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from private_ai import __version__
-from private_ai.providers import Provider
+from private_ai.providers import RETENTION_MODES, Provider, bedrock_target
 
 
 class ProviderError(Exception):
@@ -95,16 +100,15 @@ def _request(
 
 
 def list_models(provider: Provider, timeout: float = 30) -> list[str]:
-    bedrock = _BEDROCK_RUNTIME.match(provider.base_url)
-    if bedrock:
-        return _bedrock_models(provider, f"https://bedrock.{bedrock[1]}.amazonaws.com", timeout)
+    endpoint, region = bedrock_target(provider.base_url) or (None, None)
+    if endpoint == "runtime":
+        return _bedrock_models(provider, f"https://bedrock.{region}.amazonaws.com", timeout)
     data = _request(provider, "/models", timeout=timeout)
     return [m["id"] for m in data.get("data", [])]
 
 
 # Amazon Bedrock's runtime endpoint (for a provider configured to use it rather
 # than Mantle) has no model list; its management endpoint does.
-_BEDROCK_RUNTIME = re.compile(r"https://bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com/")
 
 
 def _bedrock_models(provider: Provider, management_url: str, timeout: float) -> list[str]:
@@ -146,6 +150,29 @@ def relayed_models(provider: Provider, timeout: float = 30) -> dict[str, str]:
     return {m["name"]: m.get("remote_model") or m["name"] for m in data.get("models", []) if m.get("remote_host")}
 
 
+_sizes: dict[tuple[str, str], float | None] = {}  # (server, model) -> billions of parameters
+
+
+def model_size(provider: Provider, model: str, timeout: float = 30) -> float | None:
+    """How many billion parameters a model has, where the server says: Ollama does, the user's own or its cloud."""
+    root = "https://ollama.com" if provider.base_url == "https://ollama.com/v1" else _ollama_root(provider)
+    if not root:
+        return None
+    if (root, model) not in _sizes:
+        try:
+            data = _request(provider, "", {"model": model}, timeout, url=root + "/api/show")
+        except ProviderError:
+            return None
+        details = data.get("details") if isinstance(data, dict) else None
+        # "27.3B" from a server of the user's own, "744000000000" from Ollama's cloud.
+        said = re.fullmatch(r"([\d.]+)\s*([MBT]?)", str((details or {}).get("parameter_size") or "").strip().upper())
+        try:
+            _sizes[(root, model)] = float(said[1]) * {"": 1e-9, "M": 0.001, "B": 1, "T": 1000}[said[2]] if said else None
+        except ValueError:
+            _sizes[(root, model)] = None
+    return _sizes[(root, model)]
+
+
 def _relayed_as(model: str, relayed: dict[str, str]) -> str | None:
     return relayed.get(model) or (relayed.get(f"{model}:latest") if ":" not in model else None)
 
@@ -159,8 +186,112 @@ def local_models(provider: Provider, timeout: float = 30) -> list[str]:
     return models
 
 
+# ---- data retention on Amazon Bedrock ----
+#
+# AWS keeps the setting per account, per Region, and separately for each of the
+# two endpoints. It does not belong to an API key: two keys of one account see
+# the same setting in the same Region. This program sends no Bedrock project, so
+# the setting in effect is the account's, else the model's default.
+
+
+@dataclass(frozen=True)
+class Retention:
+    """What AWS reports about keeping the prompts and replies of one connection."""
+
+    mode: str  # one of RETENTION_MODES
+    source: str  # what set it: "account", "project" or "model_default"
+    endpoint: str  # "runtime" or "mantle"
+    region: str
+    allowed: tuple[str, ...] = ()  # the modes the model can run under; empty: not reported (runtime)
+
+    @property
+    def zero(self) -> bool:
+        """Nothing is kept, by AWS's account of it. A model that can run under
+        "none" keeps nothing in any mode, AWS says; the mode is what a model is allowed."""
+        return self.mode == "none" or "none" in self.allowed
+
+    def describe(self) -> str:
+        if self.mode == "none":
+            meaning = "zero retention; models that need more are refused"
+        elif self.zero:
+            meaning = "AWS keeps nothing for this model in any mode, but the account does not require that"
+        elif self.mode == "default":
+            meaning = "the model's own policy applies" if self.allowed else "each model's own policy applies"
+            meaning += "; AWS may keep prompts and replies"
+        else:
+            meaning = "AWS may keep prompts and replies for up to 30 days and review them"
+            meaning += "" if self.allowed else ", for models that require it, such as Claude Fable"
+        return f"{self.mode}: {meaning} (bedrock-{self.endpoint}, {self.region})"
+
+
+def read_retention(provider: Provider, model: str | None = None, timeout: float = 30) -> Retention | None:
+    """The data retention setting AWS reports, or None when this is not Amazon
+    Bedrock. The request carries the API key and, on Mantle, the model's name."""
+    endpoint, region = bedrock_target(provider.base_url) or (None, None)
+    model = model or provider.model
+    if not endpoint:
+        return None
+    if endpoint == "runtime":
+        data = _request(provider, "", timeout=timeout, url=f"https://bedrock.{region}.amazonaws.com/data-retention")
+        info = data if isinstance(data, dict) else {}
+        source = "account"
+    else:
+        if not model:
+            raise ProviderError("AWS reports data retention per model on this endpoint; choose a model")
+        url = f"https://bedrock-mantle.{region}.api.aws/v1/models/{urllib.parse.quote(model, safe='')}"
+        data = _request(provider, "", timeout=timeout, url=url)
+        info = data.get("data_retention") if isinstance(data, dict) else None
+        info = info if isinstance(info, dict) else {}
+        source = str(info.get("source") or "")
+    mode = info.get("mode")
+    if mode == "inherit":  # never set
+        mode, source = "default", "model_default"
+    if mode not in RETENTION_MODES:
+        raise ProviderError(f"AWS gave no data retention mode this program knows (it said: {mode!r})")
+    return Retention(mode, source, endpoint, region, tuple(m for m in info.get("allowed_modes") or () if isinstance(m, str)))
+
+
+def retention_line(provider: Provider, model: str | None = None, timeout: float = 10) -> str:
+    """One line for the user about a Bedrock connection's data retention; empty for any other provider."""
+    try:
+        found = read_retention(provider, model, timeout)
+    except ProviderError as e:
+        return f"data retention could not be read from AWS: {e}"
+    return f"data retention {found.describe()}" if found else ""
+
+
+RETENTION_SECONDS = 300  # how long an answer from AWS is relied on before it is asked again
+_within_limit: dict[tuple[Provider, str], float] = {}  # (connection, model) -> when AWS last confirmed it
+
+
+def check_retention(provider: Provider, model: str, timeout: float = 30) -> None:
+    """Raise unless AWS reports no more data retention than the user's limit
+    for this connection. Called before every prompt; AWS is asked again every
+    few minutes, since the setting can be changed while this program runs."""
+    limit = provider.retention
+    if not limit:
+        return
+    confirmed = _within_limit.get((provider, model))
+    if confirmed is not None and time.monotonic() - confirmed < RETENTION_SECONDS:
+        return
+    refused = f"not sent: '{provider.name}' is limited to data retention '{limit}'"
+    try:
+        found = read_retention(provider, model, timeout)
+    except ProviderError as e:
+        raise ProviderError(f"{refused}, and the setting could not be confirmed with AWS ({e})") from None
+    if found is None:
+        raise ProviderError(f"{refused}, which can be confirmed only on Amazon Bedrock's own endpoints")
+    if RETENTION_MODES.index(found.mode) > RETENTION_MODES.index(limit):
+        raise ProviderError(
+            f"{refused}, but AWS reports '{found.mode}' for bedrock-{found.endpoint} in {found.region}. Change the "
+            f"setting in AWS (it is separate for each Region and endpoint), or the limit in your config file."
+        )
+    _within_limit[(provider, model)] = time.monotonic()
+
+
 def check_model(provider: Provider, model: str | None, timeout: float = 30) -> str:
-    """The model to use, after confirming a local provider would really run it locally."""
+    """The model to use, after confirming that a local provider would really run it
+    locally, and that a connection with a data retention limit is within it."""
     model = model or provider.model
     if not model:
         raise ProviderError(f"no model configured for provider '{provider.name}'")
@@ -171,19 +302,25 @@ def check_model(provider: Provider, model: str | None, timeout: float = 30) -> s
             f"machine, and it only runs those. Pick a cloud provider instead; for Ollama's cloud that is: "
             f"--provider ollama_cloud --model {remote_name}"
         )
+    check_retention(provider, model, timeout)
     return model
 
 
-# Amazon Bedrock's Mantle endpoint serves Anthropic's models only through
-# Anthropic's own Messages protocol, at a different path on the same host.
-_BEDROCK_MANTLE = re.compile(r"(https://bedrock-mantle\.[a-z0-9-]+\.api\.aws)/")
+# Amazon Bedrock serves Anthropic's models through Anthropic's own Messages
+# protocol, at a different path on the same host. On the runtime endpoint they
+# are named by inference profile: us.anthropic.claude-..., global.anthropic....
+_ANTHROPIC_PROFILE = re.compile(r"(?:[a-z-]+\.)?anthropic\.")
 _ANTHROPIC_HEADERS = {"anthropic-version": "2023-06-01"}
 
 
 def _anthropic_url(provider: Provider, model: str) -> str | None:
     """Where to send a request for this model if it needs the Messages protocol."""
-    mantle = _BEDROCK_MANTLE.match(provider.base_url + "/")
-    return f"{mantle[1]}/anthropic/v1/messages" if mantle and model.startswith("anthropic.") else None
+    endpoint, region = bedrock_target(provider.base_url) or (None, None)
+    if endpoint == "mantle" and model.startswith("anthropic."):
+        return f"https://bedrock-mantle.{region}.api.aws/anthropic/v1/messages"
+    if endpoint == "runtime" and _ANTHROPIC_PROFILE.match(model):
+        return f"https://bedrock-runtime.{region}.amazonaws.com/anthropic/v1/messages"
+    return None
 
 
 def anthropic_body(model: str, messages: list[dict], tools: list[dict] | None, max_tokens: int) -> dict:

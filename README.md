@@ -40,6 +40,7 @@ Python is 3.10, which is too old: `uv venv --python 3.12` downloads a newer one.
 
     private-ai providers       # what is configured, and each provider's data policy
     private-ai check           # test the connection to each provider
+    private-ai status          # how private, safe, available and smart your setup is (--assess: read your notes first)
     private-ai chat            # talk to the agent in the terminal
     private-ai chat --provider fireworks
     private-ai chat --resume   # continue the latest conversation
@@ -119,6 +120,157 @@ it would be sent there, including files read while a local model was in use.
 If you ask something in the wrong conversation, move it: in the web page use
 the arrows button on your question, in the terminal `/move N` (or `/move new`).
 The question and its answer go to the end of the conversation you choose.
+
+## Several connections to one provider
+
+A connection is a name of your own with `type` set to a built-in provider. Use
+the name wherever a provider is named: `--provider`, `/provider`,
+`default_provider`, the list in the web page. For example, one Amazon Bedrock
+connection that keeps nothing, and one that can use Claude Fable:
+
+    [providers.bedrock_zdr]
+    type = "bedrock"
+    api_key = "..."                     # leave out to use the provider's usual key
+    region = "us-east-2"
+    endpoint = "runtime"                # Claude Fable 5.2 and GLM 5.3 or later need this one
+    retention = "none"                  # the most data retention you accept
+    model = "us.anthropic.claude-opus-5-5"
+
+    [providers.bedrock_fable]
+    type = "bedrock"
+    api_key = "..."
+    region = "us-east-1"
+    endpoint = "runtime"
+    retention = "aws_review"
+    model = "us.anthropic.claude-fable-5-2"
+
+Put these after the top-level lines, at the end of the file. A connection with a
+key of its own never uses another one. Before a conversation moves from one
+connection to another you are asked, as with any change of cloud provider.
+
+### Data retention on Amazon Bedrock
+
+For a Bedrock connection, private_ai asks AWS how long prompts are kept and shows
+the answer in `private-ai providers`, `private-ai check`, at the start of a
+chat and under the provider list in the web page:
+
+| Setting | What AWS keeps |
+|---|---|
+| `none` | Nothing (zero data retention, ZDR), except content its automatic check flags as child abuse material. Models that need more are refused. |
+| `default` | Whatever the model's own policy says: nothing for most, something for OpenAI's GPT models, for example. |
+| `aws_review` | For models that require it, prompts and replies for up to 30 days, which AWS may review. Claude Fable 5, 5.1 and 5.2 need this setting. Other models do not keep more because of it. |
+
+`retention` in the config file is a limit. With it, nothing is sent unless AWS
+reports that setting or a stricter one, and nothing is sent if the setting
+cannot be read. AWS is asked again every five minutes while you work. Without
+it, the setting is only shown.
+
+**The setting belongs to an AWS account, not to an API key**, and AWS keeps a
+separate one for each Region and for each of the endpoints `runtime` and
+`mantle` (the default). So two connections differ in retention only if they use
+different accounts, Regions or endpoints. A Region where it was never set is at
+`default`. To change it (the key needs permission; private_ai never does this):
+
+    # endpoint "runtime"
+    curl -X PUT https://bedrock.REGION.amazonaws.com/data-retention \
+      -H "Authorization: Bearer $AWS_BEARER_TOKEN_BEDROCK" \
+      -H "Content-Type: application/json" -d '{"mode": "none"}'
+
+    # endpoint "mantle"
+    curl -X PUT https://bedrock-mantle.REGION.api.aws/v1/data_retention \
+      -H "Authorization: Bearer $AWS_BEARER_TOKEN_BEDROCK" \
+      -H "Content-Type: application/json" -d '{"mode": "none"}'
+
+This is what AWS reports about itself; private_ai cannot check what AWS does.
+
+## How private is it?
+
+One line sums up your setup, at the start of a chat in the terminal and at the
+top of the web page:
+
+    Privacy 3/5 (model) · Safety 3/5 (files) · Availability 1/5 ⚠ no backup found · Smart 5/5
+
+Each goes from 1 to 5, and more is better. `private-ai status`, `/status` in a
+chat, or a click on the line in the web page gives the reason for each.
+
+| | Privacy: who can see it | Safety: what could go wrong | Availability: will I still have it | Smart: how capable |
+|---|---|---|---|---|
+| 5 | Never leaves this computer | What could do harm is confined or asked about | Backed up elsewhere, restoring tried | A frontier model |
+| 4 | Stays on machines you run | One protection is missing | Backed up in another place | Large, beyond a 24GB GPU |
+| 3 | A company that keeps nothing | A lost or misused computer would expose something | One backup | What a 24GB GPU can run |
+| 2 | A company that may keep it, or does not say | Much can happen without asking | A synced copy or an old backup | What a small GPU can run |
+| 1 | A company that may train on it | Anything can happen without asking | A single copy | What a laptop without a GPU can run |
+
+* **The weakest part decides**, and is named in brackets. ⚠ marks what can
+  really hurt.
+* **Unknown is never counted as good.** A question mark means something could
+  not be found out.
+* **A conversation remembers where it has been.** Once it has gone to a less
+  private model, switching back does not raise its score. Web search counts from
+  the first search or page in that conversation. Conversations from before this
+  was recorded show a question mark.
+* **Smart is an estimate**, from the model's name and size.
+
+Say what the program cannot see for itself at the end of the config file:
+
+    [privacy]
+    backup = "offsite"                  # none, nearby, offsite, or tested (offsite, and restoring was tried)
+    disk_encrypted = true
+
+    [privacy.places]                    # whose machine it is: my_network, my_server or company
+    "gpu.example.org" = "my_server"     # a server with models, or the one your files are synced with
+
+    [privacy.terms.my_provider]         # what a provider you added promises
+    retention = "none"                  # none or kept
+    training = "no"                     # no or yes
+    basis = "contract"                  # contract or policy
+
+    [privacy.smart]                     # your own opinion, by part of a model's name
+    "glm-5.4" = 5
+
+What you say never overrules what AWS reports for a Bedrock connection. The
+whole assessment is JSON (`private-ai status --json`), and the latest is in
+`~/.local/share/private_ai/assessment.json` for other programs to show in their
+own way; `src/private_ai/assessment.py` describes it. A new thing to assess is
+one more function there.
+
+### In your own words
+
+Much of it cannot be seen by a program, or fits none of these settings. Describe
+it in `~/.local/share/private_ai/privacy.md`, or in the box that opens with a
+click on the line in the web page:
+
+    - My home folder is backed up every night to a disk at my sister's house.
+    - A copy goes to my Dropbox, without encryption.
+    - My son also uses this computer, with my login.
+
+A model reads this next to the program's own findings and adjusts the scores. It
+does so when you ask (`/assess`, `private-ai status --assess`, or "Save and
+assess") and by itself when your setup or your notes have changed: another
+provider, another backup, a folder that is now synced. With a local model it can
+take a minute or two; you can carry on meanwhile. Without notes it never runs.
+
+A model can be wrong, so the program holds it to these rules:
+
+* Each change has to rest on words that really are in your notes, and they are
+  shown with it.
+* It can lower a score, but raise only one the program could not check. It cannot
+  overrule what AWS reports, or where your prompts go when that was checked.
+* It does not judge how smart a model is.
+* After 30 days, what it said gets a question mark.
+
+Your notes are a list of weak points, so **only a model on this computer reads
+them**, unless you name another provider:
+
+    [privacy]
+    assessor = "bedrock_zdr"            # or "off": only when asked, and then a local model
+    assessor_model = "..."              # otherwise that provider's default
+
+The automatic part then sends your notes to that provider too.
+
+It looks at private_ai's own files, not at your project folders, mail account or
+phone. It finds Nextcloud, Dropbox, OneDrive and iCloud folders and Déjà Dup
+backups, and no other kinds.
 
 ## As a desktop application
 

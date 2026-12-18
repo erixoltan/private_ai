@@ -13,8 +13,8 @@ from pathlib import Path
 
 from datetime import datetime
 
-from private_ai import identity, redact, schedule
-from private_ai.client import ProviderError, chat, chat_stream, check_model, context_window, local_models, reply_room
+from private_ai import assessment, identity, redact, schedule
+from private_ai.client import ProviderError, chat, chat_stream, check_model, context_window, local_models, reply_room, retention_line
 from private_ai.providers import Provider, config_path
 from private_ai.store import Store
 from private_ai.tools import CALENDAR_PREFIX, MAIL_PREFIX, UI, Stopped, Toolbox, urls_in
@@ -502,6 +502,14 @@ class Agent:
     def _opened(self, cut) -> None:
         self._cut = cut
 
+    def assess(self, with_ai: bool = True) -> dict:
+        """The privacy, safety, availability and smartness of this conversation as it is set up now."""
+        policy = self.toolbox.policy
+        return assessment.assess(
+            self.provider, self.model, self.store, policy.trust, self.conversation, self.coding and policy.free_run,
+            with_ai=with_ai,
+        )
+
     def interrupt(self) -> None:
         """Called from another thread once toolbox.stopped() says yes: stop
         waiting for the model now, rather than at its next word."""
@@ -520,10 +528,12 @@ class Agent:
         if not conv["messages"] or not last or last == name or self.provider.is_local:
             return
         was = " (a model on this machine)" if conv.get("provider_local") else ""
+        retention = retention_line(self.provider, self.model)
         answer = self.ui.ask(
             f"This conversation has been with {last}{was}. Carrying on with {name} sends all of it to {name} (cloud): "
             f"{len(conv['messages'])} messages, with any file contents, command output and web pages in them.\n"
-            f"Send the conversation to {name}?",
+            + (f"{name}: {retention}\n" if retention else "")
+            + f"Send the conversation to {name}?",
             {"y": "yes, send it", "n": "no"},
         )
         if answer != "y":
@@ -587,11 +597,15 @@ class Agent:
         failed: dict[tuple, str] = {}  # calls that failed, with nothing having worked since to change the answer
         answers: dict[tuple, str] = {}  # every call made for this message, and what came back
         bad = 0  # calls in a row that failed or told the model nothing new
+        sent = False  # whether the model has been sent this message
         try:
             for _ in range(rounds):
                 self._compact_if_needed()
                 seen = [self._shown.get(id(m), m) for m in self._visible()]
                 reply = self._complete([self._system_message(), *seen, *again])
+                if not sent:
+                    sent = True
+                    assessment.note_reached(self.conversation, self.provider, self.model, earlier_messages=bool(kept))
                 again = []
                 cut = reply.pop("finish_reason", None) == "length"
                 calls = reply.get("tool_calls")
@@ -661,9 +675,15 @@ class Agent:
             else:
                 self.ui.notice(f"stopped after {rounds} rounds of tool use; say continue to carry on")
                 messages.append({"role": "assistant", "content": INTERRUPTED})
-        except BaseException:
+        except BaseException as e:
             # Failed or interrupted: go back to the last point where the history was whole.
             del messages[kept:]
+            if not sent and kept and not str(e).startswith(("not sent", "cannot reach")):
+                # It failed or was stopped on the way: the earlier messages may have arrived all the same.
+                before = self.conversation.get("reached")
+                assessment.note_reached(self.conversation, self.provider, self.model, earlier_messages=True)
+                if self.conversation["reached"] != before:
+                    self.store.save(self.conversation)
             if self.partial:
                 messages.append({"role": "assistant", "content": INTERRUPTED})
                 self.store.save(self.conversation)

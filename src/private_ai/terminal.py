@@ -5,15 +5,16 @@ from __future__ import annotations
 import re
 import shutil
 import sys
+import threading
 import time
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
-from private_ai import changes, research, schedule, search
+from private_ai import assessment, assessor, changes, research, schedule, search
 from private_ai.agent import Agent, pick_model, ready
 from private_ai.approvals import chosen_folder
-from private_ai.client import ProviderError
+from private_ai.client import ProviderError, retention_line
 from private_ai.providers import Provider
 from private_ai.store import Store
 
@@ -39,6 +40,8 @@ HELP = """\
 /research            list saved research; /research N prints report N
 /research plan N     print the plan (outline and reasoning) behind report N
 /research TOPIC      research a topic on the web and save a report
+/status              how private, safe, available and smart this setup is, and why
+/assess              have a model read your notes in privacy.md and update that
 /rules               show the approval rules in force here
 /diff [FILE]         show what the assistant changed in your files in this conversation
 /undo                put back the files your last request changed (again: the one before)
@@ -172,7 +175,12 @@ def _banner(agent: Agent) -> None:
     print(f"{p.name} ({where}) · {agent.model}")
     if not p.is_local and p.policy_note:
         print(f"  {p.policy_note} Not verified by this program: {p.policy_url}")
+    retention = retention_line(p, agent.model)
+    if retention:
+        print(f"  {retention}")
     _search_line()
+    standing = agent.assess()
+    print(assessment.status_line(standing) + (" (your notes are being read)" if _assess_if_changed(agent, standing) else ""))
     if agent.coding:
         policy = agent.toolbox.policy
         print(f"coding in {policy.project} · trust: {policy.trust} · /rules shows what is allowed without asking")
@@ -185,6 +193,19 @@ def _banner(agent: Agent) -> None:
             print(f"  commands are NOT confined ({box.why_not}): one that is allowed to run can do anything you can")
         if policy.folders:
             print("  may also read: " + ", ".join(str(f) for f in policy.folders))
+
+
+_assessed = threading.Event()  # set when a model has read the user's notes in the background
+_all_providers: dict[str, Provider] = {}
+
+
+def _assess_if_changed(agent: Agent, standing: dict) -> bool:
+    """Have a model read the user's privacy notes when the setup or the notes have changed since it last did."""
+    if standing["ai"]["status"] != "needed":
+        return False
+    return assessor.start(
+        agent.assess(with_ai=False), agent.store, agent.provider, agent.model, _all_providers, _assessed.set
+    )
 
 
 def _search_line() -> None:
@@ -289,6 +310,7 @@ def run_chat(
 ) -> int:
     store = Store()
     ui = TerminalUI()
+    _all_providers.update(providers)
     folders: tuple[Path, ...] = ()
 
     def make(provider: Provider, model: str, conversation: dict | None = None) -> Agent:
@@ -321,6 +343,10 @@ def run_chat(
     listed: list[dict] = []
     while True:
         _reminders(store, ui)
+        if _assessed.is_set():
+            _assessed.clear()
+            found = agent.assess()
+            ui.notice(f"{assessment.status_line(found)}\n  {assessment.ai_line(found)}")
         try:
             line = input("you> ").strip()
         except EOFError:
@@ -431,6 +457,17 @@ def run_chat(
                     _diff(agent, arg)
                 elif command == "/undo":
                     _undo(agent, ui)
+                elif command == "/status":
+                    print(assessment.report(agent.assess()))
+                elif command == "/assess":
+                    if not assessor.notes_path(store).exists():
+                        assessor.write_notes(store, assessor.TEMPLATE)
+                    print("reading your notes; this can take a minute ...")
+                    try:
+                        assessor.run_now(agent.assess(with_ai=False), store, agent.provider, agent.model, providers)
+                    except assessor.AssessorError as e:
+                        raise ValueError(str(e)) from None
+                    print(assessment.report(agent.assess()))
                 elif command == "/rules":
                     _rules(agent)
                 elif command == "/read":
@@ -470,6 +507,7 @@ def run_chat(
             continue
 
         labelled = bool(agent.conversation.get("emoji"))
+        standing = agent.assess()["overall"]
         try:
             agent.send(line)
             if not labelled and agent.conversation.get("emoji"):
@@ -481,4 +519,8 @@ def run_chat(
             ui.end_line()
             print("(interrupted; what was done so far is saved)" if agent.partial else "(interrupted; that message was not saved)")
         ui.end_line()
+        now = agent.assess()
+        if now["overall"] != standing:  # a web search, for example, sends something to one company more
+            ui.notice(assessment.status_line(now))
+        _assess_if_changed(agent, now)
         print()

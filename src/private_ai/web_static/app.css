@@ -61,7 +61,20 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; pad
 header input[type="checkbox"] { margin: 0 4px 0 0; vertical-align: -1px; }
 header select { max-width: 320px; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 #menu { display: none; }
-#policy, #search-policy { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
+#policy, #retention, #search-policy { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
+#standing { flex-basis: 100%; padding: 4px 10px; text-align: left; font-weight: 600; }
+#standing.harm { border-color: var(--warn); }
+#standing-more label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); }
+#standing-notes { width: 100%; margin-bottom: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+#standing-parts h3 { margin: 14px 0 4px; font-size: 15px; }
+#standing-parts table { width: 100%; border-collapse: collapse; }
+#standing-parts td { padding: 3px 12px 3px 0; vertical-align: top; }
+#standing-parts td:nth-child(-n+2) { white-space: nowrap; }
+#standing-parts td:first-child { width: 7em; }
+#standing-parts td:nth-child(2) { width: 3em; }
+#standing-parts td:last-child { padding-right: 0; color: var(--muted); }
+#standing-parts .harm { color: var(--warn); font-weight: 600; }
+#retention:empty { display: none; }
 #policy .badge { font-weight: 600; }
 #policy .badge.local { color: var(--local); }
 #policy .badge.cloud { color: var(--cloud); }

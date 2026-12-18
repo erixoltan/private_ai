@@ -42,6 +42,20 @@ def _write_private(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def merge_reached(target: dict, source: dict) -> None:
+    """Part of source is being moved to target, which has then been wherever source has."""
+    ours, theirs = target.get("reached"), source.get("reached")
+    if not theirs or not ours:
+        known = ours or theirs
+        if known:
+            # Whichever has messages and no record has been who knows where.
+            blank = target if ours is None else source
+            target["reached"] = {**known, "complete": known["complete"] and not blank["messages"]}
+        return
+    worst = min(ours, theirs, key=lambda r: r["level"])
+    target["reached"] = {**worst, "complete": ours["complete"] and theirs["complete"]}
+
+
 class Store:
     def __init__(self, root: Path | None = None):
         self.root = root or data_dir()
@@ -127,6 +141,7 @@ class Store:
             raise ValueError("that is the conversation it is already in")
         target = self.load(target_id) if target_id else self.new_conversation()
 
+        merge_reached(target, source)
         target["messages"] += messages[start:end]
         self.save(target)  # target first: an interruption leaves a duplicate, never a loss
         del messages[start:end]

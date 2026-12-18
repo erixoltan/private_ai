@@ -137,6 +137,156 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(bedrock_model_ids(foundation, profiles), ["zai.glm-5", "us.zai.glm-5.3"])
 
 
+class ConnectionsTest(unittest.TestCase):
+    """Several connections to one provider, told apart by name."""
+
+    def load(self, text, **env):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "BEDROCK_", "FIREWORKS_", "OLLAMA_"))}
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {**clean, **env}, clear=True):
+            self.path = Path(d) / "config.toml"
+            self.path.write_text(text)
+            self.path.chmod(0o600)
+            from private_ai.providers import config_warnings
+
+            self.warnings = config_warnings(self.path)
+            return load_providers(self.path)
+
+    def test_two_bedrock_connections(self):
+        p = self.load(
+            'BEDROCK_API_KEY = "shared"\nFABLE_KEY = "two"\n'
+            '[providers.zdr]\ntype = "bedrock"\napi_key = "one"\nregion = "us-east-2"\nendpoint = "runtime"\nretention = "none"\n'
+            '[providers.fable]\ntype = "bedrock"\nkey_env = "FABLE_KEY"\nmodel = "us.anthropic.claude-fable-5-2"\n'
+            '[providers.bedrock]\nregion = "eu-west-1"\n'
+        )
+        self.assertEqual((p["zdr"].name, p["zdr"].type, p["zdr"].retention), ("zdr", "bedrock", "none"))
+        self.assertEqual(p["zdr"].base_url, "https://bedrock-runtime.us-east-2.amazonaws.com/openai/v1")
+        self.assertEqual(p["fable"].base_url, "https://bedrock-mantle.eu-west-1.api.aws/v1")
+        self.assertEqual([p[n].api_key for n in ("zdr", "fable", "bedrock")], ["one", "two", "shared"])
+        self.assertIsNone(p["bedrock"].retention)
+        self.assertEqual(self.warnings, [])
+
+    def test_a_connections_own_key_is_never_replaced_by_the_shared_one(self):
+        text = (
+            '[providers.own]\ntype = "bedrock"\napi_key = "one"\n[providers.named]\ntype = "bedrock"\nkey_env = "NOT_SET"\n'
+            '[providers.shares]\ntype = "bedrock"\n'
+        )
+        p = self.load(text, AWS_BEARER_TOKEN_BEDROCK="shared")
+        self.assertEqual([p[n].api_key for n in ("own", "named", "shares")], ["one", None, "shared"])
+        self.assertTrue(p["named"].needs_key)
+
+    def test_any_provider_can_have_a_second_connection(self):
+        p = self.load('[providers.fw2]\ntype = "fireworks"\napi_key = "k"\n[providers.far]\ntype = "ollama"\nbase_url = "http://gpu:11434/v1"\n')
+        self.assertEqual(p["fw2"].base_url, p["fireworks"].base_url)
+        self.assertEqual(p["fw2"].policy_url, p["fireworks"].policy_url)
+        self.assertIsNone(p["far"].policy_note)  # the built-in one's says prompts stay on this machine
+
+    def test_mistakes_are_refused(self):
+        for text, why in (
+            ('[providers.a]\ntype = "bedrok"', "unknown type"),
+            ('[providers.a]\nmodel = "m"', "needs a type"),
+            ('[providers.bedrock]\ntype = "fireworks"', "built in"),
+            ('[providers.a]\ntype = "bedrock"\nendpoint = "x"', "mantle or runtime"),
+            ('[providers.a]\ntype = "bedrock"\nretention = "zero"', "must be one of"),
+            ('[providers.a]\ntype = "fireworks"\nretention = "none"', "only on Amazon Bedrock"),
+            ('[providers.a]\ntype = "bedrock"\nbase_url = "https://proxy.example/v1"\nretention = "none"', "only on Amazon Bedrock"),
+        ):
+            with self.subTest(why), self.assertRaisesRegex(ValueError, why):
+                self.load(text)
+
+    def test_a_misspelt_setting_is_reported(self):
+        self.load('[providers.a]\ntype = "bedrock"\nretension = "none"\n')
+        self.assertIn("retension", self.warnings[0])
+
+
+class RetentionTest(unittest.TestCase):
+    RUNTIME = "https://bedrock-runtime.us-east-2.amazonaws.com/openai/v1"
+    MANTLE = "https://bedrock-mantle.us-east-1.api.aws/v1"
+
+    def setUp(self):
+        from unittest import mock
+
+        from private_ai import client
+
+        self.client = client
+        self.asked = []  # every request, prompts included
+        client._within_limit.clear()
+
+        def request(provider, path, body=None, timeout=30, url=None, key_header="Authorization"):
+            self.asked.append(url or provider.base_url + path)
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer
+
+        patch = mock.patch("private_ai.client._request", request)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def provider(self, url=RUNTIME, retention="none"):
+        return Provider(name="b", base_url=url, api_key="k", model="m", type="bedrock", retention=retention)
+
+    def test_runtime_reports_the_account_setting(self):
+        self.answer = {"mode": "none", "updatedAt": "x"}
+        found = self.client.read_retention(self.provider())
+        self.assertEqual((found.mode, found.source, found.region, found.zero), ("none", "account", "us-east-2", True))
+        self.assertEqual(self.asked, ["https://bedrock.us-east-2.amazonaws.com/data-retention"])
+        self.answer = {"mode": "inherit", "updatedAt": None}
+        found = self.client.read_retention(self.provider())
+        self.assertEqual((found.mode, found.source, found.zero), ("default", "model_default", False))
+
+    def test_mantle_reports_the_setting_for_the_model(self):
+        self.answer = {"data_retention": {"mode": "default", "source": "model_default", "allowed_modes": ["default", "none"]}}
+        found = self.client.read_retention(self.provider(self.MANTLE), "zai.glm:1")
+        self.assertEqual((found.mode, found.zero), ("default", True))
+        self.assertEqual(self.asked, ["https://bedrock-mantle.us-east-1.api.aws/v1/models/zai.glm%3A1"])
+        self.answer = {"data_retention": {"mode": "default", "source": "model_default", "allowed_modes": ["default"]}}
+        self.assertFalse(self.client.read_retention(self.provider(self.MANTLE)).zero)
+
+    def test_other_providers_are_never_asked(self):
+        self.assertIsNone(self.client.read_retention(Provider(name="x", base_url="https://api.fireworks.ai/v1")))
+        self.assertIsNone(self.client.read_retention(self.provider("https://bedrock-runtime.us-east-2.amazonaws.com.evil.example/v1")))
+        self.assertEqual(self.asked, [])
+
+    def test_nothing_is_sent_beyond_the_limit(self):
+        for limit, mode in (("none", "default"), ("none", "inherit"), ("none", "aws_review"), ("default", "aws_review"),
+                            ("aws_review", "provider_data_share"), ("none", "something_new"), ("none", None)):
+            with self.subTest(limit=limit, mode=mode):
+                self.answer, self.asked[:] = {"mode": mode}, []
+                with self.assertRaisesRegex(ProviderError, "not sent"):
+                    chat(self.provider(retention=limit), [{"role": "user", "content": "private"}])
+                with self.assertRaisesRegex(ProviderError, "not sent"):
+                    self.client.chat_stream(self.provider(retention=limit), [{"role": "user", "content": "private"}])
+                self.assertEqual(set(self.asked), {"https://bedrock.us-east-2.amazonaws.com/data-retention"})
+
+    def test_nothing_is_sent_when_the_setting_cannot_be_read(self):
+        self.answer = ProviderError("HTTP 403")
+        with self.assertRaisesRegex(ProviderError, "could not be confirmed"):
+            self.client.check_model(self.provider(), None)
+        self.assertIn("could not be read", self.client.retention_line(self.provider()))
+
+    def test_less_retention_than_the_limit_is_fine(self):
+        self.answer = {"mode": "none"}
+        self.assertEqual(self.client.check_model(self.provider(retention="aws_review"), None), "m")
+
+    def test_the_setting_is_asked_for_again_after_a_while(self):
+        from unittest import mock
+
+        self.answer = {"mode": "none"}
+        for _ in range(3):
+            self.client.check_model(self.provider(), None)
+        self.assertEqual(len(self.asked), 1)
+        self.answer = {"mode": "aws_review"}
+        with mock.patch("private_ai.client.RETENTION_SECONDS", 0), self.assertRaisesRegex(ProviderError, "'aws_review'"):
+            self.client.check_model(self.provider(), None)
+
+    def test_no_limit_no_question(self):
+        self.client.check_model(self.provider(retention=None), None)
+        self.assertEqual(self.asked, [])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -201,12 +351,16 @@ class AnthropicTest(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.provider = Provider(name="fake", base_url="http://127.0.0.1:1/v1", model="anthropic.claude-x")
 
-    def test_only_anthropic_models_on_mantle_use_messages(self):
+    def test_only_anthropic_models_on_bedrock_use_messages(self):
         mantle = Provider(name="bedrock", base_url="https://bedrock-mantle.us-east-1.api.aws/v1")
         messages = "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages"
         self.assertEqual(self.real_url(mantle, "anthropic.claude-opus-5-5"), messages)
         self.assertIsNone(self.real_url(mantle, "zai.glm-5"))
         self.assertIsNone(self.real_url(self.provider, "anthropic.claude-opus-5-5"))
+        runtime = Provider(name="bedrock", base_url="https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1")
+        messages = "https://bedrock-runtime.us-east-1.amazonaws.com/anthropic/v1/messages"
+        self.assertEqual(self.real_url(runtime, "us.anthropic.claude-fable-5-2"), messages)
+        self.assertIsNone(self.real_url(runtime, "us.zai.glm-5.4"))
 
     def test_conversation_is_translated(self):
         from private_ai.client import anthropic_body

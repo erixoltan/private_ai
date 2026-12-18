@@ -7,7 +7,7 @@ import sys
 import time
 
 from private_ai import approvals, research, search
-from private_ai.client import ProviderError, chat, local_models
+from private_ai.client import ProviderError, chat, local_models, retention_line
 from private_ai.providers import Provider, config_path, config_warnings, default_provider_name, load_providers
 
 PING = [{"role": "user", "content": "Reply with the single word: pong"}]
@@ -33,6 +33,9 @@ def check(provider: Provider, model: str | None, timeout: float) -> bool:
     if not model:
         print("  FAIL  no model to test with; pass --model or set one in the config")
         return False
+    retention = retention_line(provider, model, timeout)
+    if retention:
+        print(f"  info  {retention}")
 
     try:
         start = time.monotonic()
@@ -181,6 +184,11 @@ def main(argv: list[str] | None = None) -> int:
     p_agenda = sub.add_parser("agenda", help="print your schedule: what is overdue, today and the days ahead")
     p_agenda.add_argument("--days", type=int, default=7, help="how many days ahead to show (default: 7)")
     p_agenda.add_argument("--done", metavar="N", help="instead, mark item N as done")
+    p_status = sub.add_parser("status", help="how private, safe, available and smart your setup is, and why")
+    p_status.add_argument("--provider", help="provider to use (default: default_provider in config, else local ollama)")
+    p_status.add_argument("--model", help="model to use (overrides config)")
+    p_status.add_argument("--assess", action="store_true", help="first have a model read your notes in privacy.md")
+    p_status.add_argument("--json", action="store_true", help="print it as JSON, for another program")
     sub.add_parser("providers", help="show configured providers and search services, and their data policies")
     p_research = sub.add_parser("research", help="research a topic on the web and save a report with sources")
     p_research.add_argument("topic", nargs="?", help="the question to research")
@@ -279,10 +287,45 @@ def main(argv: list[str] | None = None) -> int:
             print(f"warning: {policy.problem}", file=sys.stderr)
         return 0
 
+    if args.command == "status":
+        import json
+
+        from private_ai import assessment, assessor
+        from private_ai.agent import pick_model, ready
+        from private_ai.store import Store
+
+        name = args.provider or default_provider_name()
+        try:
+            if name not in providers:
+                raise ProviderError(f"unknown provider '{name}'; known: {', '.join(providers)}")
+            provider = ready(providers[name])
+            model = args.model or provider.model or pick_model(provider, None)
+        except ProviderError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+        store = Store()
+        if args.assess:
+            if not assessor.notes_path(store).exists():
+                assessor.write_notes(store, assessor.TEMPLATE)
+            try:
+                assessor.run_now(assessment.assess(provider, model, store, trust, with_ai=False), store, provider, model, providers)
+            except (assessor.AssessorError, ValueError) as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1
+        found = assessment.assess(provider, model, store, trust)
+        print(json.dumps(found, indent=1, ensure_ascii=False) if args.json else assessment.report(found))
+        return 0
+
     if args.command == "providers":
         for p in providers.values():
             key = "not needed" if not p.needs_key else ("set" if p.api_key else f"missing ({p.key_env})")
-            print(f"{p.name}\n  url:    {p.base_url}\n  key:    {key}\n  model:  {p.model or '(first listed)'}")
+            kind = f"  ({p.type})" if p.type not in (None, p.name) else ""
+            print(f"{p.name}{kind}\n  url:    {p.base_url}\n  key:    {key}\n  model:  {p.model or '(first listed)'}")
+            if p.retention:
+                print(f"  limit:  data retention '{p.retention}' at most; nothing is sent while AWS reports more")
+            retention = retention_line(p) if p.api_key else ""
+            if retention:
+                print(f"  now:    {retention}")
             if p.policy_note:
                 print(f"  policy: {p.policy_note}")
             if p.policy_url:

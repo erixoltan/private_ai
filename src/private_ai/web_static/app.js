@@ -311,6 +311,7 @@ async function follow(conversationId) {
     refreshResearch(); // the reply may have started some
     refreshSchedule(); // or changed the schedule
     refreshChangesButton(conversationId); // or files
+    refreshStanding(); // or used the web
   }
 }
 
@@ -366,6 +367,7 @@ function setCurrent(id) {
   for (const item of $("conversations").children) item.classList.toggle("current", item.dataset.id === id);
   // Kept in the address so a reload comes back to the same conversation.
   history.replaceState(null, "", id ? "#" + id : location.pathname);
+  refreshStanding();
 }
 const WELCOME = "Start a conversation. Everything is stored on this computer.";
 function newConversation(coding) {
@@ -575,7 +577,7 @@ function showPolicy() {
     line.append(el("span", "badge local", "Local"), " — nothing leaves this machine.");
     return;
   }
-  line.append(el("span", "badge cloud", "Cloud"), " — your messages are sent to " + p.name + ". ");
+  line.append(el("span", "badge cloud", "Cloud"), " — your messages are sent to " + p.name + (p.type && p.type !== p.name ? " (" + p.type + ")" : "") + ". ");
   if (p.policy_note) line.append(p.policy_note + " This is the provider's claim; private_ai cannot verify it. ");
   if (p.policy_url) {
     const link = el("a", "", "Read their policy");
@@ -585,6 +587,94 @@ function showPolicy() {
     line.append(link);
   }
 }
+// Amazon Bedrock: the data retention setting AWS reports for this connection and model.
+async function showRetention() {
+  const name = $("provider").value;
+  const model = $("model").value;
+  const p = providers.find((x) => x.name === name);
+  $("retention").textContent = "";
+  if (!p || p.local || !p.ready) return; // the server answers for Bedrock and has nothing to say about the rest
+  let text = "";
+  try {
+    text = (await api("/api/retention?provider=" + encodeURIComponent(name) + "&model=" + encodeURIComponent(model))).text;
+  } catch (error) {
+    text = "data retention could not be read: " + (error.message || error);
+  }
+  if ($("provider").value !== name || $("model").value !== model) return; // changed again while asking
+  $("retention").textContent = text && text[0].toUpperCase() + text.slice(1) + ".";
+}
+// ---- how private, safe, available and smart this is ----
+// Worked out by the server (assessment.py), which gives the line to show and the reasons for it.
+
+let standing = null;
+let standingAsked = 0;
+let standingTimer = null;
+
+async function refreshStanding(notes) {
+  const asked = ++standingAsked;
+  clearTimeout(standingTimer);
+  const setup = { provider: $("provider").value, model: $("model").value, conversation: current || "" };
+  let found = null;
+  try {
+    // With notes: save them and have a model read them now.
+    found = notes === undefined ? await api("/api/assessment?" + new URLSearchParams(setup)) : await post("/api/assessment", { ...setup, notes });
+  } catch (error) {
+    if (notes !== undefined) $("standing-ai").textContent = error.message;
+    if (notes !== undefined) return;
+    // no provider that can be used, or a conversation not saved yet: there is nothing to say
+  }
+  if (asked !== standingAsked) return; // something changed while asking, and a later answer is on its way
+  standing = found;
+  if (found && found.ai.status === "running") standingTimer = setTimeout(() => refreshStanding(), 3000);
+  $("standing").hidden = !found;
+  $("standing").textContent = found ? found.line : "";
+  $("standing").classList.toggle("harm", Boolean(found && found.issues.some((i) => i.severity === "harm")));
+  if ($("standing-more").open) drawStanding();
+}
+function drawStanding() {
+  const parts = $("standing-parts");
+  parts.replaceChildren();
+  if (!standing) return;
+  $("standing-ai").textContent = standing.ai_line;
+  $("standing-assess").disabled = standing.ai.status === "running";
+  const table = (rows) => {
+    const t = el("table");
+    for (const cells of rows) {
+      const row = el("tr");
+      for (const text of cells) row.append(el("td", "", text));
+      t.append(row);
+    }
+    parts.append(t);
+  };
+  if (standing.issues.length) {
+    parts.append(el("h3", "", "What could be better"));
+    for (const i of standing.issues) {
+      const line = el("p");
+      line.append(el("span", i.severity === "harm" ? "harm" : "", (i.severity === "harm" ? "⚠ " : "") + i.text), ": " + i.fix);
+      parts.append(line);
+    }
+  }
+  for (const c of Object.values(standing.components)) {
+    parts.append(el("h3", "", c.label + (c.active ? "" : ` (not counted: ${c.not_counted || "not used in this conversation"})`)));
+    table(Object.entries(c.scores).map(([name, s]) => [name, (s.level || "?") + "/5", s.why + (s.by === "ai" ? ` (your notes, read by a model on ${s.assessed}: “${s.quote}”)` : ` (${s.basis})`)]));
+    if (c.incomplete) parts.append(el("p", "hint", c.incomplete));
+  }
+  parts.append(el("h3", "", "What the numbers mean"));
+  table(
+    Object.entries(standing.levels).flatMap(([name, levels]) =>
+      [5, 4, 3, 2, 1].map((n) => [n === 5 ? name : "", n + "/5", levels[n]]),
+    ),
+  );
+}
+$("standing").onclick = () => {
+  drawStanding();
+  $("standing-notes").value = standing ? standing.notes : "";
+  $("standing-more").showModal();
+  $("standing-more").scrollTop = 0; // opening it moves to the button at the end
+};
+$("standing-assess").onclick = () => refreshStanding($("standing-notes").value);
+$("standing-close").onclick = () => $("standing-more").close();
+
 async function loadModels(preferred) {
   const name = $("provider").value;
   const p = providers.find((x) => x.name === name);
@@ -616,6 +706,8 @@ async function loadModels(preferred) {
     none.value = "";
     select.append(none);
   }
+  showRetention(); // not waited for
+  refreshStanding();
 }
 async function selectProvider(name, model) {
   const p = providers.find((x) => x.name === name);
@@ -664,6 +756,7 @@ function fillSearch(search) {
 }
 $("search").onchange = async () => {
   fillSearch(await post("/api/search", { name: $("search").value }));
+  refreshStanding();
 };
 
 // ---- research ----
@@ -1116,6 +1209,7 @@ $("code-free").onchange = async () => {
   const box = $("code-free");
   try {
     box.checked = (await post(`/api/conversations/${current}/commands`, { free: box.checked })).free_commands;
+    refreshStanding();
   } catch (error) {
     box.checked = !box.checked;
     codeHint(error.message);
@@ -1133,7 +1227,12 @@ $("formatted").checked = formatted;
 $("formatted").onchange = () => setFormatted($("formatted").checked);
 $("provider").onchange = () => {
   showPolicy();
+  $("retention").textContent = ""; // what it said was about the other provider
   loadModels();
+};
+$("model").onchange = () => {
+  showRetention();
+  refreshStanding();
 };
 
 (async function start() {

@@ -33,7 +33,9 @@
     <label>Web search <select id="search"></select></label>
     <label title="Ticked: replies and reports are shown formatted. Unticked: the raw text, with its Markdown marks."><input
       id="formatted" type="checkbox"> Formatted</label>
+    <button id="standing" type="button" hidden title="What these mean, and why"></button>
     <p id="policy"></p>
+    <p id="retention"></p>
     <p id="search-policy"></p>
   </header>
   <div id="title-bar"><span id="title-emoji"></span><h1 id="title"></h1>
@@ -73,6 +75,18 @@
   <div id="changes-files"></div>
   <div id="changes-undo"></div>
   <button id="changes-close" type="button">Close</button>
+</dialog>
+<dialog id="standing-more">
+  <h2>How private is this?</h2>
+  <p class="hint">For this conversation, with the provider, model and web search chosen now. From 1 to 5; more is
+    better. Each total is that of the weakest part.</p>
+  <p id="standing-ai"></p>
+  <label for="standing-notes">What private_ai cannot see, in your words: backups, whose server it is, who else uses this
+    computer. It is kept on this computer in privacy.md.</label>
+  <textarea id="standing-notes" rows="6" spellcheck="false"></textarea>
+  <button id="standing-assess" type="button">Save and assess</button>
+  <div id="standing-parts"></div>
+  <button id="standing-close" type="button">Close</button>
 </dialog>
 <dialog id="memory">
   <h2>What is remembered about you</h2>

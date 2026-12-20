@@ -18,6 +18,7 @@ minutes. The [README](README.md) describes every feature in full.
 | Ollama, local | `ollama` | On your machine. Nothing leaves it. | A good GPU (or patience) and [Ollama](https://ollama.com/download) installed |
 | Ollama cloud | `ollama_cloud` | Ollama's servers | An Ollama account and API key |
 | Fireworks | `fireworks` | Fireworks' servers | A Fireworks account and API key |
+| Baseten | `baseten` | Baseten's servers | A Baseten account and API key |
 | Amazon Bedrock | `bedrock` | AWS | A Bedrock API key |
 
 A computer without a GPU should use one of the cloud providers. You can set up
@@ -59,6 +60,20 @@ The same key also gives the assistant a web search service.
 1. Sign in at [fireworks.ai](https://fireworks.ai) and create a key under
    API Keys in your account settings. Keys start with `fw_`.
 2. Put it in the config file as `FIREWORKS_API_KEY` (step 4).
+
+### Baseten
+
+1. Sign in at [baseten.co](https://www.baseten.co) and create a key under
+   API keys in your account settings.
+2. Put it in the config file as `BASETEN_API_KEY` (step 4).
+
+This uses Baseten's Model APIs, listed at
+[app.baseten.co/model-apis](https://app.baseten.co/model-apis). The built-in
+model is `zai-org/GLM-5.4`. To use another, name it in the config file:
+
+    [providers.baseten]
+    model = "moonshotai/Kimi-K3.1-Pro"                # stronger and dearer
+    # model = "deepseek-ai/DeepSeek-V4.1-Flash-1214"  # cheaper
 
 ## 4. Write the config file
 

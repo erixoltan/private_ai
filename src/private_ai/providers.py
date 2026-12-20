@@ -11,6 +11,7 @@ Configuration lives only on this machine:
     default_provider = "fireworks"       # used by `private-ai chat`; default is local ollama
     FIREWORKS_API_KEY = "fw_..."         # simplest: same names as the environment variables
     BEDROCK_API_KEY = "..."              # or AWS_BEARER_TOKEN_BEDROCK, the name AWS uses
+    BASETEN_API_KEY = "..."
 
     [providers.fireworks]
     model = "accounts/fireworks/models/..."
@@ -140,6 +141,20 @@ def _builtin(bedrock_region: str) -> dict[str, Provider]:
             model="accounts/fireworks/models/glm-5p3-flash",
             policy_url="https://docs.fireworks.ai/guides/security_compliance/data_handling",
             policy_note="Provider states it does not store or train on prompts for open models.",
+        ),
+        Provider(
+            name="baseten",
+            base_url="https://inference.baseten.co/v1",  # its Model APIs: shared endpoints, open models
+            key_env="BASETEN_API_KEY",
+            # The list is alphabetical, so "first listed" is no one's choice. Others worth
+            # naming in the config file: moonshotai/Kimi-K3.1-Pro (stronger, dearer) and
+            # deepseek-ai/DeepSeek-V4.1-Flash-1214 (cheaper).
+            model="zai-org/GLM-5.4",
+            policy_url="https://www.baseten.co/security-practices/",
+            policy_note=(
+                "Provider states its Model APIs keep no prompts or responses once a reply "
+                "completes, and that it does not train on them."
+            ),
         ),
         Provider(
             name="bedrock",

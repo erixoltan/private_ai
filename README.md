@@ -54,6 +54,7 @@ API keys and settings go in `~/.config/private_ai/config.toml`:
     FIREWORKS_API_KEY = "..."
     OLLAMA_API_KEY = "..."
     BEDROCK_API_KEY = "..."
+    BASETEN_API_KEY = "..."
 
     [providers.bedrock]
     region = "us-east-1"                # each Region offers different models (default us-west-2)

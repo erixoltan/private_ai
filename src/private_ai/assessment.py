@@ -216,6 +216,7 @@ def place_of(url: str, places: dict) -> tuple[str, str]:
 _TERMS = {
     "ollama_cloud": {"retention": "none", "training": "no", "basis": "policy"},
     "fireworks": {"retention": "none", "training": "no", "basis": "contract"},
+    "baseten": {"retention": "none", "training": "no", "basis": "policy"},  # for its Model APIs
 }
 
 # An estimate, to be overruled by [privacy.smart]. Looked up in a model's name, first match wins.
@@ -274,7 +275,7 @@ def model_privacy(provider: Provider, model: str, chosen: dict) -> tuple[dict, d
     terms = chosen.get("terms", {}).get(provider.name)
     if not terms and provider.type and provider.policy_url:
         # A known company's terms hold only for its own address, not for wherever base_url may point instead.
-        known = {"ollama_cloud": "ollama.com", "fireworks": "api.fireworks.ai"}.get(provider.type)
+        known = {"ollama_cloud": "ollama.com", "fireworks": "api.fireworks.ai", "baseten": "inference.baseten.co"}.get(provider.type)
         terms = _TERMS.get(provider.type) if urlsplit(provider.base_url).hostname == known else None
     if not terms:
         facts.update(retention="unknown", training="unknown")

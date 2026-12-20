@@ -79,6 +79,8 @@ class ModelTest(Base):
 
     def test_terms(self):
         self.assertEqual((self.privacy(CLOUD)["level"], self.privacy(CLOUD)["basis"]), (3, "policy"))
+        baseten = Provider(name="b", base_url="https://inference.baseten.co/v1", type="baseten", policy_url="x")
+        self.assertEqual((self.privacy(baseten)["level"], self.privacy(baseten)["basis"]), (3, "policy"))
         elsewhere = Provider(name="o", base_url="https://far.example/v1", type="ollama_cloud", policy_url="x")
         self.assertEqual(self.privacy(elsewhere)["level"], 2)  # the company's promises are not this host's
         self.config.write_text('[privacy.terms.x]\nretention = "kept"\ntraining = "yes"\nbasis = "contract"\n')

@@ -145,7 +145,7 @@ class ConnectionsTest(unittest.TestCase):
         from pathlib import Path
         from unittest import mock
 
-        clean = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "BEDROCK_", "FIREWORKS_", "OLLAMA_"))}
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("AWS_", "BASETEN_", "BEDROCK_", "FIREWORKS_", "OLLAMA_"))}
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {**clean, **env}, clear=True):
             self.path = Path(d) / "config.toml"
             self.path.write_text(text)
@@ -154,6 +154,12 @@ class ConnectionsTest(unittest.TestCase):
 
             self.warnings = config_warnings(self.path)
             return load_providers(self.path)
+
+    def test_baseten_is_built_in(self):
+        p = self.load('BASETEN_API_KEY = "k"\n[providers.kimi]\ntype = "baseten"\nmodel = "moonshotai/Kimi-K3.1-Pro"\n')
+        self.assertEqual((p["baseten"].base_url, p["baseten"].api_key), ("https://inference.baseten.co/v1", "k"))
+        self.assertEqual((p["kimi"].base_url, p["kimi"].api_key, p["kimi"].model), (p["baseten"].base_url, "k", "moonshotai/Kimi-K3.1-Pro"))
+        self.assertEqual(self.warnings, [])
 
     def test_two_bedrock_connections(self):
         p = self.load(

@@ -412,8 +412,9 @@ line names the conversation it came from.
 * **Private topics.** "Keep my therapy topic on this computer" marks it local:
   a cloud model is then shown neither the topic, nor its title, nor the
   conversations that touched it. What was said before that has already been sent.
-* A conversation in which mail, the calendar or a captured page was read gets a
-  note, but changes no topic.
+* What other people wrote does not become a memory. After mail or a captured
+  page is read, and in an answer about the calendar, only what you said yourself
+  is used.
 
     private-ai topics                          # what there is
     private-ai topics nutrition                # print one
@@ -468,7 +469,13 @@ What to know:
   ticked in Google Calendar, with times in this machine's time zone.
 * The sign-in is kept in `~/.config/private_ai/google_token.json`, in the
   folder the assistant's own file tools and commands cannot reach.
-* A voice conversation has neither.
+* **By voice**, the calendar is read without asking, and mail after one yes in
+  each conversation. A rule in `approvals.toml` with `ask` or `deny` is stricter.
+  Each search of the web, and each thing kept or put on the schedule, is still
+  asked about once either has been read.
+* **On a machine without a browser**, `private-ai google --paste` signs in with the
+  browser of another computer. A service that may not write to its config folder
+  can keep the sign-in elsewhere: `PRIVATE_AI_GOOGLE_TOKEN=/path/to/file`.
 * Connecting or disconnecting in the web page takes effect at once, in
   conversations already open too. After `private-ai google` in a terminal,
   a server that is already running needs restarting (`private-ai app --restart`).

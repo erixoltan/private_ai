@@ -364,6 +364,9 @@ VOICE_TOOLS = (
     "schedule_remove",
 )
 
+# And with a Google account connected.
+VOICE_GOOGLE_TOOLS = ("calendar_events", "mail_search", "mail_read")
+
 # What there is when there is a browser to use (see browser.py).
 BROWSER_TOOLS = [
     _tool(
@@ -567,6 +570,7 @@ class Toolbox:
         # Whether mail or the calendar has been read in this conversation: text other people wrote, which may
         # try to have something kept or sent. From then on, keeping and searching are shown to the user first.
         self.outside_seen = False
+        self.mail_approved = False  # by voice, for this conversation: see _permit
         self.captures_approved = False  # whether captures may go to this cloud provider for the rest of the session
         self.known_urls: set[str] = set()  # addresses from the user or from results; safe to fetch unasked
         self.searches = self.pages = 0  # used so far for the current message
@@ -581,7 +585,9 @@ class Toolbox:
     def refresh_tools(self) -> None:
         """Work out what there is to use. Again when a Google account is connected or disconnected."""
         if self.voice:
-            self.tools = [t for t in TOOLS if t["function"]["name"] in VOICE_TOOLS]
+            self.tools = [t for t in TOOLS if t["function"]["name"] in VOICE_TOOLS] + (
+                [t for t in GOOGLE_TOOLS if t["function"]["name"] in VOICE_GOOGLE_TOOLS] if google_module.account() else []
+            )
         else:
             self.tools = (
                 TOOLS
@@ -639,6 +645,14 @@ class Toolbox:
     def _approve_keeping(self, name: str, given: dict[str, str]) -> None:
         what = {"remember": "remember this for every later conversation", "change_topic": "change a topic it keeps", "schedule_add": "add this to your schedule"}
         lines = "\n".join(f"  {k}: {v}" for k, v in given.items() if v)
+        if self.voice:
+            answer = self.ui.ask(
+                f"I have read your mail or calendar, so I ask first. Shall I {what.get(name, 'change this in your schedule')}?\n{lines}",
+                {"y": "yes", "n": "no"},
+            )
+            if answer != "y":
+                raise ToolError(refusal(answer))
+            return
         answer = self.ui.ask(
             f"Mail, calendar entries or a page from your browser were read in this conversation. Allow the assistant to "
             f"{what.get(name, 'change this in your schedule')}?\n{lines}",
@@ -1226,6 +1240,17 @@ class Toolbox:
             return
         if self.policy.problem:
             self.ui.notice(self.policy.problem)
+        if self.voice and not rule and action in ("calendar", "mail"):
+            # Reading only, and asked for by someone who cannot look at a question: the calendar is open to a voice
+            # conversation (a rule can still forbid it, or have it asked), and mail is asked about once in each.
+            if action == "mail" and not self.mail_approved:
+                answer = self.ui.ask(
+                    f"Shall I look in your mail during this conversation? {self._destination('messages I find there')}", {"y": "yes", "n": "no"}
+                )
+                if answer != "y":
+                    raise ToolError(refusal(answer))
+                self.mail_approved = True
+            return
         choices = {"y": "yes, once"}
         wider = [] if rule else self.policy.wider(action, target)  # a rule that says ask is not to be widened past
         if wider:

@@ -230,12 +230,25 @@ class MemoryTest(unittest.TestCase):
         self.assertTrue(self.notes.find("Nutrition").local)
         self.assertEqual(self.notes.hidden_conversations(self.cloud), {conv["id"]})
 
-    def test_other_peoples_words_change_no_topic(self):
-        conv = self.conversation("what is in my mail?", "")
-        conv["messages"].insert(1, {"role": "tool", "tool_call_id": "c1", "content": "Mail found for: x"})
+    def with_tool(self, result):
+        conv = self.conversation("hello", "early answer", "look", "about it", "I eat eggs now", "later answer")
+        conv["messages"].insert(3, {"role": "tool", "tool_call_id": "c1", "content": result})
         self.store.save(conv)
-        self.assertEqual(self.write_up(self.REPLY), 1)
-        self.assertEqual(self.notes.all(), [])
+        self.write_up(self.REPLY)
+        return FakeModel.side_requests[-1]["messages"][1]["content"]
+
+    def test_nothing_after_mail_was_read_is_kept_but_what_the_user_said(self):
+        sent = self.with_tool("Mail found for: x. SECRET PLAN")
+        for kept in ("early answer", "I eat eggs now", memory.OUTSIDE):
+            self.assertIn(kept, sent)
+        for left in ("SECRET PLAN", "about it", "later answer"):
+            self.assertNotIn(left, sent)
+
+    def test_only_the_answer_about_the_calendar_is_left_out(self):
+        sent = self.with_tool("Google Calendar from x: Lunch with Bob")
+        self.assertNotIn("Lunch", sent)
+        self.assertNotIn("about it", sent)
+        self.assertIn("later answer", sent)
 
     def test_deleting_a_conversation_deletes_its_note(self):
         conv = self.conversation("I eat muesli", "Good.")

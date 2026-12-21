@@ -221,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
         "google", help="connect your Google account, so the assistant can read (never change) your mail and calendar"
     )
     p_google.add_argument("--disconnect", action="store_true", help="forget the sign-in and ask Google to cancel it")
+    p_google.add_argument(
+        "--paste", action="store_true", help="sign in with a browser on another computer, for a machine without one"
+    )
     p_google.add_argument("--again", action="store_true", help="sign in again, for example with another account")
     p_search = sub.add_parser("search", help="run one web search and print the results (a test of a search service)")
     p_search.add_argument("query")
@@ -430,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Connected: {connected} (mail and calendar, reading only)")
                 print("To sign in again: private-ai google --again. To stop: private-ai google --disconnect")
                 return 0
-            print(f"Connected: {google.connect()} (mail and calendar, reading only)")
+            print(f"Connected: {google.connect(paste=input if args.paste else None)} (mail and calendar, reading only)")
             print("Start private-ai again for the assistant to have it.")
             return 0
         except ProviderError as e:

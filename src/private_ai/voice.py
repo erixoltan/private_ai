@@ -10,6 +10,8 @@ model's reasoning, short lines saying what is being done, and questions.
   token file.
 * A voice conversation has no tools for files, commands or the browser
   (tools.VOICE_TOOLS): an approval given by ear cannot show what is approved.
+  With a Google account connected it can read the calendar, and mail once the
+  user has said yes to that in the conversation.
 * A permission question is put to the user aloud, and what they say next
   answers it. Only a plain yes or no counts, and only for a few minutes.
   Anything else withdraws the question and is taken as a new message.
@@ -79,6 +81,9 @@ PROGRESS = {
     "search_conversations": "Looking through earlier conversations.",
     "find_research": "Looking through research reports.",
     "open_topic": "Looking at my notes.",
+    "calendar_events": "Checking your calendar.",
+    "mail_search": "Looking through your mail.",
+    "mail_read": "Reading a message.",
     "schedule_list": "Checking your schedule.",
 }
 

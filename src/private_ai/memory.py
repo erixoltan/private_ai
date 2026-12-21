@@ -341,6 +341,7 @@ Topics:
   found or suggested is false; keep it only if the user is likely to want it again, and name its source.
 - Never write a guess as a fact. Do not repeat what a topic already says. If something contradicts
   a line, replace that line.
+- An answer marked as left out rested on mail or the calendar. Do not guess what it said.
 - Leave out talk about the assistant, the app or the microphone.
 
 The conversation took place on {day}.
@@ -362,30 +363,51 @@ def _dicts(value) -> list[dict]:
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
+OUTSIDE = "[left out: it rested on the user's mail, calendar or a captured page]"
+
+
+def from_outside(messages: list[dict]) -> set[int]:
+    """Numbers of the assistant's messages that may carry what other people
+    wrote, and so must not become a memory: everything after mail or a
+    captured page was read, and the rest of the exchange in which the calendar
+    was. What the user said is always theirs."""
+    from private_ai.tools import CALENDAR_PREFIX, CAPTURE_PREFIX, MAIL_PREFIX  # tools.py imports this module
+
+    found, for_good, for_now = set(), False, False
+    for i, m in enumerate(messages):
+        content = m.get("content") or ""
+        if m["role"] == "user":
+            for_now = False
+        elif m["role"] == "tool" and isinstance(content, str):
+            for_good = for_good or content.startswith((MAIL_PREFIX, CAPTURE_PREFIX))
+            for_now = for_now or content.startswith(CALENDAR_PREFIX)
+        elif m["role"] == "assistant" and (for_good or for_now):
+            found.add(i)
+    return found
+
+
 def spoken_part(messages: list[dict], start: int) -> tuple[str, int]:
     """What was said from message number start on, up to CHUNK_CHARS and always
     ending where the user speaks next. Returns it and the number it stops at."""
-    lines, size, stop = [], 0, start
+    lines, size, stop, outside = [], 0, start, from_outside(messages)
     for i in range(start, len(messages)):
         m = messages[i]
         if m["role"] == "user" and size > CHUNK_CHARS:
             break
         content = m.get("content")
         if m["role"] in ("user", "assistant") and isinstance(content, str) and content.strip():
-            line = f"{'User' if m['role'] == 'user' else 'Assistant'}: {content.strip()[:MAX_MESSAGE_CHARS]}"
+            said = OUTSIDE if i in outside else content.strip()[:MAX_MESSAGE_CHARS]
+            line = f"{'User' if m['role'] == 'user' else 'Assistant'}: {said}"
             lines.append(line)
             size += len(line)
         stop = i + 1
     return "\n\n".join(lines), stop
 
 
-def write_up(store, provider: Provider, model: str, conversation: dict, keep_topics: bool = True) -> list[str]:
+def write_up(store, provider: Provider, model: str, conversation: dict) -> list[str]:
     """Write the note on what is new in a conversation, and update its topics.
     Returns the titles of the topics that changed. Raises ProviderError or
-    ValueError if the model gave nothing usable; nothing is changed then.
-
-    keep_topics is false for a conversation in which mail, the calendar or a
-    captured page was read: other people's words get a note, not a fact."""
+    ValueError if the model gave nothing usable; nothing is changed then."""
     memory: Memory = store.notes
     messages, cid, changed = conversation["messages"], conversation["id"], []
     while (done := memory.episode(cid)["messages"]) < len(messages):
@@ -406,7 +428,7 @@ def write_up(store, provider: Provider, model: str, conversation: dict, keep_top
             model, max_tokens=16_000, timeout=120,
         )
         found = _parse(reply.get("content") or "")
-        touched = _apply(memory, _dicts(found.get("topics")), cid) if keep_topics else []
+        touched = _apply(memory, _dicts(found.get("topics")), cid)
         listed = found.get("mentioned")
         mentioned = [_line(m) for m in listed if isinstance(m, str) and m.strip()][:60] if isinstance(listed, list) else []
         memory.write_episode(conversation, stop, found["note"], mentioned, touched)
@@ -463,18 +485,12 @@ class Keeper:
         return sorted(found, key=lambda c: c["updated"])
 
     def run_once(self, now: float | None = None) -> int:
-        from private_ai.tools import CALENDAR_PREFIX, CAPTURE_PREFIX, MAIL_PREFIX  # tools.py imports this module's users
-
         done = 0
         for conv in self.due(time.time() if now is None else now):
             if self._stop.is_set():
                 break
-            outside = any(
-                m["role"] == "tool" and (m.get("content") or "").startswith((MAIL_PREFIX, CALENDAR_PREFIX, CAPTURE_PREFIX))
-                for m in conv["messages"]
-            )
             try:
-                changed = write_up(self.store, self.provider, self.model, conv, keep_topics=not outside)
+                changed = write_up(self.store, self.provider, self.model, conv)
             except (ProviderError, ValueError, OSError) as e:
                 key = (conv["id"], len(conv["messages"]))
                 self.failed[key] = self.failed.get(key, 0) + 1

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from datetime import datetime
 
-from private_ai import assessment, identity, redact, schedule
+from private_ai import assessment, identity, memory, redact, schedule
 from private_ai.client import ProviderError, chat, chat_stream, check_model, context_window, local_models, reply_room, retention_line
 from private_ai.providers import Provider, config_path
 from private_ai.store import Store
@@ -112,7 +112,9 @@ While a tool runs the user hears only a short notice and then silence, so use
 tools when the answer needs them and not otherwise.
 When a question needs depth or many sources, use `start_research`. It runs in
 the background for several minutes while the user keeps talking, and you are
-told when its report is back. Before researching or searching for something,
+told when its report is back. Begin its topic with one short sentence saying
+what the research is about: the user is asked aloud, and hears only the start
+of the topic unless they ask for the details. Before researching or searching for something,
 check whether a saved report already covers it, with `find_research`.
 
 In a voice conversation you cannot read or write files, run commands or use a
@@ -151,6 +153,24 @@ The user's schedule:
 
 SCHEDULE_SPOKEN = """- Say dates and times as a person would ("Thursday at two"), and never read
   out an item's number.
+"""
+
+TOPICS_NOTE = """
+You also keep notes on the subjects of the user's life, by topic. They grow from
+your conversations: each one is written up after it ends, so what is said now
+will be there next time without your doing anything. The topics:
+{index}
+Before answering on one of these subjects, use what is known. The topics that
+seem to matter now are already below, in full, so do not open those; use
+`open_topic` for another. Build on what was
+worked out before instead of starting over, and say so when something the user
+tells you now does not fit it. Lines marked as not confirmed were said by you,
+not by the user. If the user corrects one, use `change_topic`. When asked what
+was decided or why, give only the reasons the notes give, and say when they
+give none.
+"""
+TOPICS_SHOWN = """
+{topics}
 """
 
 CODING_PROMPT = """
@@ -377,6 +397,25 @@ class Agent:
         latest = self.store.latest_capture()
         return f"The latest one arrived on {latest}." if latest else "None has been sent yet."
 
+    def _bring_up(self, text: str) -> None:
+        """Note which topics a message touches, so that they are shown in full from now on. The
+        program does this because a model does not reliably think to look."""
+        found = self.store.notes.matching(text, self.provider)
+        if found:
+            kept = [t for t in self.conversation.get("topics", []) if t not in found]
+            self.conversation["topics"] = (found + kept)[: memory.MAX_TOPICS_SHOWN]
+
+    def _topics_note(self) -> str:
+        """The topics this provider may see: a line on each, and those that came up in full."""
+        topics = self.store.notes.visible(self.provider)
+        if not topics:
+            return ""
+        note = TOPICS_NOTE.format(index="\n".join(f"- {t.title}: {t.summary}" for t in topics))
+        shown = {t.title: t for t in topics}
+        return note + "".join(
+            TOPICS_SHOWN.format(topics=shown[title].shown()) for title in self.conversation.get("topics", []) if title in shown
+        )
+
     def _system_message(self) -> dict:
         facts = self.store.memory()
         prompt = (VOICE_PROMPT if self.voice else SYSTEM_PROMPT).format(
@@ -399,6 +438,8 @@ class Agent:
             spoken=SCHEDULE_SPOKEN if self.voice else "",
             agenda=schedule.agenda_text(self.store.schedule, now, schedule.AGENDA_DAYS),
         )
+        if not self.coding:
+            prompt += self._topics_note()
         if self.coding:
             box = self.toolbox.sandbox
             prompt += CODING_PROMPT.format(
@@ -599,6 +640,8 @@ class Agent:
         self._reveal, self._shown = self.provider.is_local and redact.reveal_to_local(), {}
         self._take({"role": "user", "content": text})
         self.toolbox.new_message(text)
+        if not self.coding:
+            self._bring_up(text[-2000:])  # the end is what the user said, when a report that came back is put before it
         self.toolbox.model = self.model
         self._use_folders()
         self.partial = False

@@ -392,6 +392,37 @@ can edit it by hand; if it cannot be read afterwards, the assistant says so
 and leaves it alone. It is separate from Google Calendar, which the assistant
 can read but never change: see the next section.
 
+## Topics: what it knows about your life
+
+Besides single facts (`remember`), the assistant keeps a short file on each
+subject that comes up again: your nutrition, a health condition, a book, a plan.
+Each says what is true now, what is still open, and what happened, and every
+line names the conversation it came from.
+
+* **By voice it fills itself.** When a voice conversation has been quiet for 20
+  minutes, a model (the one the voice agent uses) writes a short note on it and
+  updates the topics. Conversations in the terminal and the web page are not
+  written up yet, but they do use the topics.
+* **It is used when the subject comes up.** Every conversation but a coding task is
+  given the titles and summaries, and a topic in full once a message touches it.
+* **Nothing is lost.** A fact that is replaced moves to "What happened". What
+  the assistant said, and you did not, is marked as not confirmed.
+* **You can correct it**, in conversation ("that's wrong, I stopped the
+  muesli") or in the files, which are plain text.
+* **Private topics.** "Keep my therapy topic on this computer" marks it local:
+  a cloud model is then shown neither the topic, nor its title, nor the
+  conversations that touched it. What was said before that has already been sent.
+* A conversation in which mail, the calendar or a captured page was read gets a
+  note, but changes no topic.
+
+    private-ai topics                          # what there is
+    private-ai topics nutrition                # print one
+    private-ai topics therapy --privacy local  # only for models on this computer
+
+The files are in `~/.local/share/private_ai/memory/`: `topics/` and
+`episodes/` (the notes). The design, and what is still to come, is in
+[MEMORY_DESIGN.md](MEMORY_DESIGN.md).
+
 ## Gmail and Google Calendar
 
 The assistant can read your Gmail and your Google Calendar. It cannot send,
@@ -914,8 +945,9 @@ protocol is described at the top of `voice.py`.
   to you before it is sent, and what you say next is the answer. Only a plain
   yes or no counts, within five minutes. "Yes to all" covers later searches
   in that conversation, where the question offers it. Wider approvals cannot
-  be given by voice. Anything else you say withdraws the question and is
-  taken as a new message.
+  be given by voice. A long topic is read only as far as its first words; say
+  "details" to hear all of it. Anything else you say withdraws the question
+  and is taken as a new message.
 * **Research comes back by itself.** It runs in the background, and the
   model is told when the report is ready: with your next message, whichever
   conversation that is in, or at once if the front end asks.

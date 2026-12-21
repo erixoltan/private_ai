@@ -13,11 +13,15 @@ model's reasoning, short lines saying what is being done, and questions.
 * A permission question is put to the user aloud, and what they say next
   answers it. Only a plain yes or no counts, and only for a few minutes.
   Anything else withdraws the question and is taken as a new message.
+* A long question is cut short when it is said, and says so. "Details" has it
+  read in full, and leaves it open.
 * Research runs in the background. When a report is back the model is told
   with the user's next message, in whichever conversation that is, or at
   once if the front end asks (announce).
 * A reply the user cut short is kept as far as they heard it, so the model
   does not later believe they heard the rest.
+* A conversation that has been quiet for a while is written up: a note on it,
+  and what it adds to the user's topics (see memory.py).
 
 The protocol, all JSON:
 
@@ -50,12 +54,14 @@ from urllib.parse import parse_qs, urlsplit
 from private_ai import research
 from private_ai.agent import Agent, pick_model, ready
 from private_ai.client import ProviderError
+from private_ai.memory import Keeper
 from private_ai.providers import Provider, config_path
 from private_ai.store import Store, _write_private
 from private_ai.tools import Stopped, report_text
 from private_ai.web import LOCAL_HOSTS, MAX_BODY, ApiError, App, Turn, WebUI
 
 QUESTION_SECONDS = 300  # how long a spoken question can still be answered
+SPOKEN_WORDS = 25  # of what is being approved; a listener cannot skim, so more is only read on request
 ANSWER_WORDS = 8  # an answer is short; anything longer is a new message
 STOP_WAIT = 30  # seconds to let a stopped turn finish before a new one is refused
 MAX_NOTE = 8000
@@ -72,12 +78,14 @@ PROGRESS = {
     "search_saved_pages": "Looking through pages I have read.",
     "search_conversations": "Looking through earlier conversations.",
     "find_research": "Looking through research reports.",
+    "open_topic": "Looking at my notes.",
     "schedule_list": "Checking your schedule.",
 }
 
 _YES = ("yes", "yeah", "yep", "yup", "sure", "okay", "ok", "please do", "go ahead", "do it", "go for it", "confirm")
 _NO = ("no", "nope", "nah", "don't", "do not", "cancel", "never mind", "nevermind", "stop")
 _ALL = re.compile(r"\b(all|always|every|everything|whole conversation|from now on|stop asking|don't ask|do not ask)\b")
+_DETAILS = re.compile(r"\b(details?|read (it|that|them|the (rest|topic|question))|(whole|full|entire) (thing|topic|question)|hear (it|the rest))\b")
 _URL = re.compile(r"https?://([^/\s]+)\S*")
 
 INTERRUPTED_HERE = "[The user interrupted here and heard nothing after this point.]"
@@ -107,11 +115,37 @@ def spoken_answer(text: str, choices: dict[str, str]) -> str | None:
     return None
 
 
-def spoken_question(question: str, choices: dict[str, str]) -> str:
-    """A permission question as it should be said aloud."""
-    lines = [_URL.sub(lambda m: f"a page on {m[1]}", line.strip()) for line in question.splitlines() if line.strip()]
-    said = " ".join(line if line[-1] in ".?!:" else line + "." for line in lines)
-    return f"{said} Say yes, yes to all, or no." if "a" in choices else f"{said} Say yes or no."
+def wants_details(text: str) -> bool:
+    """Whether what the user said asks to hear a shortened question in full.
+    "Yes, read me the details" is not yet a yes; "no" is always a no."""
+    said = " ".join(re.sub(r"[^\w' ]+", " ", text.lower().replace("’", "'")).split())
+    if len(said.split()) > ANSWER_WORDS or any(said == w or said.startswith(w + " ") for w in _NO):
+        return False
+    return bool(_DETAILS.search(said))
+
+
+def spoken_question(question: str, choices: dict[str, str], full: bool = False) -> str:
+    """A permission question as it should be said aloud. What is being
+    approved (the indented lines) is cut after SPOKEN_WORDS words and the
+    explanation after its first sentence, unless full. "Details" is offered
+    only when the first was cut: the second is the same every time. The cut is made here
+    and not by the model, so what is said is always the start of what is
+    really sent."""
+    lines, cut = [], False
+    for line in question.splitlines():
+        text = _URL.sub(lambda m: f"a page on {m[1]}", line.strip())
+        if not text:
+            continue
+        if line[0].isspace():
+            words = text.split()
+            if len(words) > SPOKEN_WORDS and not full:
+                text, cut = " ".join(words[:SPOKEN_WORDS]).rstrip(",;:.") + ", and more.", True
+        elif lines and not full:
+            text = re.split(r"(?<=[.?!]) (?=[A-Z])", text, maxsplit=1)[0]
+        lines.append(text if text[-1] in ".?!:" else text + ".")
+    said = " ".join(lines)
+    answers = "yes, yes to all, or no" if "a" in choices else "yes or no"
+    return f"{said} Say {answers}{', or details to hear all of it' if cut else ''}."
 
 
 def research_note(jobs: list[dict]) -> str:
@@ -265,6 +299,15 @@ class VoiceApp(App):
             if open_question:
                 question_id, question = open_question
                 fresh = time.monotonic() - question["asked"] <= QUESTION_SECONDS
+                if fresh and wants_details(text):
+                    with turn.changed:
+                        resume = len(turn.events)
+                    question["asked"] = time.monotonic()
+                    spoken = spoken_question(question["question"], question["choices"], full=True)
+                    turn.emit(
+                        type="ask", id=question_id, question=question["question"], choices=question["choices"], spoken=spoken
+                    )
+                    return {"conversation": conversation_id, "from": resume, "answered": None}
                 answer = spoken_answer(text, question["choices"]) if fresh else None
                 if answer:
                     with turn.changed:
@@ -512,6 +555,8 @@ def run_voice(providers: dict[str, Provider], provider_name: str, model: str | N
     except OSError as e:
         print(f"error: cannot listen on port {port} ({e.strerror}); try --port with another number")
         return 2
+    keeper = Keeper(app.store, provider, model, busy=lambda cid: app._running(cid) is not None)
+    keeper.start()
     where = "local" if provider.is_local else "cloud"
     print(f"private_ai voice agent on http://127.0.0.1:{server.server_port}, for this machine only.")
     print(f"{provider.name} ({where}) · {model}")
@@ -521,6 +566,7 @@ def run_voice(providers: dict[str, Provider], provider_name: str, model: str | N
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
+        keeper.stop()
         replies, jobs = app.shutdown()
         if replies or jobs:
             print(f"{replies} unfinished replies and {jobs} research jobs were stopped.")

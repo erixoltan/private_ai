@@ -49,6 +49,25 @@ class SpokenAnswerTest(unittest.TestCase):
         said = spoken_question("Open this?\n  https://example.org/a/long/path?x=1", {"y": "yes", "n": "no"})
         self.assertEqual(said, "Open this? a page on example.org. Say yes or no.")
 
+    def test_a_long_question_is_cut_short_and_says_so(self):
+        topic = " ".join(f"word{n}" for n in range(200))
+        question = f"Start research on this topic?\n  {topic}\nUp to 9 searches will be sent to X (x.example). The queries are written by the model."
+        said = spoken_question(question, {"y": "yes", "n": "no"})
+        self.assertIn("word0 word1", said)
+        self.assertNotIn(f"word{voice.SPOKEN_WORDS} ", said)
+        self.assertIn("Up to 9 searches will be sent to X (x.example).", said)
+        self.assertTrue(said.endswith("and more. Up to 9 searches will be sent to X (x.example). Say yes or no, or details to hear all of it."))
+        said = spoken_question(question, {"y": "yes", "n": "no"}, full=True)
+        self.assertIn("word199", said)
+        self.assertIn("written by the model", said)
+        self.assertTrue(said.endswith("Say yes or no."))
+
+    def test_asking_for_the_details(self):
+        for said in ("Details.", "Yes, the details please", "Read it to me", "read the whole thing"):
+            self.assertTrue(voice.wants_details(said), said)
+        for said in ("Yes.", "No.", "no, skip the details", "tell me about the details of the Peace of Westphalia and why it mattered"):
+            self.assertFalse(voice.wants_details(said), said)
+
 
 class VoiceTest(unittest.TestCase):
     @classmethod
@@ -255,6 +274,23 @@ class VoiceTest(unittest.TestCase):
             ["what do foxes eat", "", "Error: the user did not allow this search.", voice.WITHDRAWN,
              "Actually, what is the capital of France?", "Paris."],
         )
+
+    def test_details_reads_the_whole_question_and_leaves_it_open(self):
+        query = " ".join(f"fox{n}" for n in range(30))
+        FakeModel.script = [("web_search", {"query": query}), "Foxes eat voles."]
+        cid = self.say("what do foxes eat")["conversation"]
+        asked = self.events(cid)[-1]
+        self.assertNotIn("fox29", asked["spoken"])
+        again = self.say("details", cid)
+        self.assertEqual((again["answered"], again["conversation"]), (None, cid))
+        asked = self.events(cid, again["from"])
+        self.assertEqual([e["type"] for e in asked], ["ask"])
+        self.assertIn("fox29", asked[0]["spoken"])
+        self.assertEqual(self.searched, [])
+        answered = self.say("yes", cid)
+        self.assertEqual(answered["answered"], "y")
+        self.assertEqual(self.text(self.events(cid, answered["from"])), "Foxes eat voles.")
+        self.assertEqual(self.searched, [query])
 
     def test_a_question_left_too_long_is_not_answered_by_a_late_yes(self):
         FakeModel.script = [("web_search", {"query": "red fox diet"}), "Yes what?"]

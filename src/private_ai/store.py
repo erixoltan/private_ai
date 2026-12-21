@@ -24,6 +24,7 @@ import secrets
 import time
 from pathlib import Path
 
+from private_ai.memory import Memory
 from private_ai.schedule import Schedule
 
 
@@ -74,6 +75,7 @@ class Store:
         self.captures.mkdir(exist_ok=True, mode=0o700)
         self.capture_key_path = self.root / "capture.key"
         self.memory_path = self.root / "memory.md"
+        self.notes = Memory(self.root)  # topics, and a note on each conversation
         self.schedule = Schedule(self.root / "schedule.json")
 
     # ---- conversations ----
@@ -108,6 +110,7 @@ class Store:
     def delete(self, conversation_id: str) -> None:
         self._path(conversation_id).unlink(missing_ok=True)
         self._changes_path(conversation_id).unlink(missing_ok=True)
+        self.notes.forget_episode(conversation_id)
 
     # ---- what a conversation changed in the user's files (see changes.py) ----
 
@@ -170,14 +173,14 @@ class Store:
                 continue  # a damaged file should not hide the others
         return sorted(found, key=lambda c: c["updated"], reverse=True)
 
-    def search(self, query: str, exclude_id: str | None = None, limit: int = 8) -> list[dict]:
-        """Keyword search over what was said in earlier conversations."""
+    def search(self, query: str, exclude_id: str | None = None, limit: int = 8, hidden: set[str] = frozenset()) -> list[dict]:
+        """Keyword search over what was said in earlier conversations, except the hidden ones."""
         words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
         if not words:
             return []
         hits = []
         for conv in self.list():
-            if conv["id"] == exclude_id:
+            if conv["id"] == exclude_id or conv["id"] in hidden:
                 continue
             for m in conv["messages"]:
                 content = m.get("content") or ""

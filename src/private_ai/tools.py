@@ -101,7 +101,7 @@ from private_ai import browser as browser_module
 from private_ai import changes, redact
 from private_ai import google as google_module
 from private_ai import sandbox as sandbox_module
-from private_ai import research, schedule, search, sensitive
+from private_ai import memory, research, schedule, search, sensitive
 from private_ai.approvals import Policy, find_project
 from private_ai.client import ProviderError
 from private_ai.fetch import FetchError, read_page
@@ -117,7 +117,7 @@ MAX_PAGE_CHARS = 24_000  # of one web page shown to the model; the whole page is
 MAX_SEARCHES_PER_MESSAGE = 6
 MAX_QUERY_CHARS = 200  # a search query is a few words, not a piece of the user's work
 # Tools that write what the model gives them into the assistant's own records, which every later conversation is shown.
-KEEPING_TOOLS = ("remember", "schedule_add", "schedule_change")
+KEEPING_TOOLS = ("remember", "change_topic", "schedule_add", "schedule_change")
 MAX_PAGES_PER_MESSAGE = 8
 MAX_REPORT_CHARS = 16_000
 MAX_FOUND = 200  # files listed by find_files
@@ -192,6 +192,28 @@ TOOLS = [
         "forget",
         "Delete remembered facts that contain the given text.",
         text="Text identifying the fact(s) to delete.",
+    ),
+    _tool(
+        "open_topic",
+        "Read what is kept on one of the user's topics, by its title as listed in your instructions.",
+        title="The topic's title.",
+    ),
+    _tool(
+        "change_topic",
+        "Correct or add to what is kept on a topic, when the user asks for that or says that something in it is wrong "
+        "or no longer so. What is said in a conversation is added by itself afterwards, so there is no need to use "
+        "this for that. A line that is replaced is kept under what happened.",
+        optional=("old", "new"),
+        title="The topic's title. A new title makes a new topic.",
+        old="The line that is wrong or out of date, exactly as the topic has it. Leave out to only add.",
+        new="What is so now, as one self-contained sentence. Leave out if the old line only stopped being so.",
+    ),
+    _tool(
+        "topic_privacy",
+        "Say where a topic may be sent, when the user asks for it. A local topic is shown only to models on this "
+        "computer, so with a cloud model you will not see it again.",
+        title="The topic's title.",
+        privacy="'local' for only models on this computer, or 'any' for every model the user has set up.",
     ),
     _tool(
         "search_conversations",
@@ -325,6 +347,9 @@ TOOLS = [
 VOICE_TOOLS = (
     "remember",
     "forget",
+    "open_topic",
+    "change_topic",
+    "topic_privacy",
     "search_conversations",
     "web_search",
     "read_news",
@@ -612,7 +637,7 @@ class Toolbox:
             )
 
     def _approve_keeping(self, name: str, given: dict[str, str]) -> None:
-        what = {"remember": "remember this for every later conversation", "schedule_add": "add this to your schedule"}
+        what = {"remember": "remember this for every later conversation", "change_topic": "change a topic it keeps", "schedule_add": "add this to your schedule"}
         lines = "\n".join(f"  {k}: {v}" for k, v in given.items() if v)
         answer = self.ui.ask(
             f"Mail, calendar entries or a page from your browser were read in this conversation. Allow the assistant to "
@@ -633,14 +658,63 @@ class Toolbox:
             self.ui.notice(f"forgot: {fact}")
         return f"Deleted {len(removed)} fact(s)." if removed else "Nothing matched."
 
-    def _search_conversations(self, query: str) -> str:
-        hits = self.store.search(query, exclude_id=self.conversation_id)
-        self.ui.notice(f"searched earlier conversations for: {query} ({len(hits)} found)")
-        if not hits:
-            return "No earlier conversation mentions that."
-        return "\n\n".join(
-            f"[{h['date']}, conversation \"{h['conversation']}\", {h['role']}]\n{h['excerpt']}" for h in hits
+    def _topic(self, title: str):
+        topic = self.store.notes.find(title)
+        if not topic:
+            raise ToolError("there is no topic with that title.")
+        if topic.local and not self.provider.is_local:
+            raise ToolError("that topic is kept for models on this computer, and you are not one. Tell the user.")
+        return topic
+
+    def _open_topic(self, title: str) -> str:
+        topic = self._topic(title)
+        self.ui.notice(f"opened the topic {topic.title}")
+        return topic.shown()
+
+    def _change_topic(self, title: str, old: str = "", new: str = "") -> str:
+        notes = self.store.notes
+        if not old.strip() and not new.strip():
+            raise ToolError("say what to change.")
+        if notes.find(title):
+            title = self._topic(title).title
+        if old.strip():
+            if not notes.replace(title, old, new, self.conversation_id or "unknown"):
+                raise ToolError("no single line of what is true now, or of the open questions, says exactly that. Open the topic and quote it.")
+        elif not notes.add(title, memory.NOW, new, self.conversation_id or "unknown"):
+            return "The topic says that already."
+        self.ui.notice(f"changed the topic {title}: {new or 'no longer: ' + old}")
+        return "Changed."
+
+    def _topic_privacy(self, title: str, privacy: str) -> str:
+        privacy = privacy.strip().lower()
+        if privacy not in (memory.ANY, memory.LOCAL):
+            raise ToolError("privacy is 'local' or 'any'.")
+        topic = self.store.notes.find(title)
+        if topic and topic.local and privacy == memory.ANY:
+            answer = self.ui.ask(
+                f"Allow the topic {topic.title} to be sent to every model you use, also in the cloud?", {"y": "yes", "n": "no"}
+            )
+            if answer != "y":
+                raise ToolError(refusal(answer))
+        topic = self.store.notes.set_privacy(title, privacy)
+        self.ui.notice(f"the topic {topic.title} may now be sent to: {'models on this computer' if topic.local else 'any model'}")
+        if not topic.local:
+            return "Done."
+        return (
+            "Done. From now on it is shown only to models on this computer. What was already said in this conversation "
+            "has been sent to the model in use." if not self.provider.is_local else "Done."
         )
+
+    def _search_conversations(self, query: str) -> str:
+        hidden = self.store.notes.hidden_conversations(self.provider)
+        hits = self.store.search(query, exclude_id=self.conversation_id, hidden=hidden)
+        notes = self.store.notes.search_episodes(query, hidden | {self.conversation_id or ""})
+        self.ui.notice(f"searched earlier conversations for: {query} ({len(hits)} found)")
+        if not hits and not notes:
+            return "No earlier conversation mentions that."
+        found = [f"[{n['date']}, conversation \"{n['title']}\", your note on it]\n{n['text'][:2000]}" for n in notes]
+        found += [f"[{h['date']}, conversation \"{h['conversation']}\", {h['role']}]\n{h['excerpt']}" for h in hits]
+        return "\n\n".join(found)
 
     # ---- the schedule ----
 

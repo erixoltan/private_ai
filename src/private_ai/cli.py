@@ -184,6 +184,9 @@ def main(argv: list[str] | None = None) -> int:
     p_agenda = sub.add_parser("agenda", help="print your schedule: what is overdue, today and the days ahead")
     p_agenda.add_argument("--days", type=int, default=7, help="how many days ahead to show (default: 7)")
     p_agenda.add_argument("--done", metavar="N", help="instead, mark item N as done")
+    p_topics = sub.add_parser("topics", help="list what is kept on the subjects of your life, or print one")
+    p_topics.add_argument("title", nargs="?", help="the topic to print")
+    p_topics.add_argument("--privacy", choices=("any", "local"), help="instead, say which models may see it")
     p_status = sub.add_parser("status", help="how private, safe, available and smart your setup is, and why")
     p_status.add_argument("--provider", help="provider to use (default: default_provider in config, else local ollama)")
     p_status.add_argument("--model", help="model to use (overrides config)")
@@ -283,6 +286,22 @@ def main(argv: list[str] | None = None) -> int:
         except schedule.ScheduleError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
+        return 0
+
+    if args.command == "topics":
+        from private_ai.store import Store
+
+        notes = Store().notes
+        if not args.title:
+            for t in notes.all():
+                print(f"{t.title}{' [local]' if t.local else ''}, {t.fields.get('updated', '')}: {t.summary}")
+            print(f"The files are in {notes.topics}")
+            return 0
+        topic = notes.find(args.title)
+        if not topic:
+            print("error: there is no topic with that title", file=sys.stderr)
+            return 1
+        print(notes.set_privacy(topic.title, args.privacy).path if args.privacy else topic.path.read_text(encoding="utf-8"))
         return 0
 
     if args.command == "approvals":

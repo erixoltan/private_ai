@@ -570,6 +570,7 @@ class Toolbox:
         # Whether mail or the calendar has been read in this conversation: text other people wrote, which may
         # try to have something kept or sent. From then on, keeping and searching are shown to the user first.
         self.outside_seen = False
+        self.said_in_answer = ""  # by voice: the user's words, when they answered a question with more than yes or no
         self.mail_approved = False  # by voice, for this conversation: see _permit
         self.captures_approved = False  # whether captures may go to this cloud provider for the rest of the session
         self.known_urls: set[str] = set()  # addresses from the user or from results; safe to fetch unasked
@@ -604,6 +605,11 @@ class Toolbox:
 
     def run(self, name: str, arguments: str) -> str:
         """Run one tool call and return the text result for the model."""
+        result = self._run(name, arguments)
+        said, self.said_in_answer = self.said_in_answer, ""
+        return f"{result}\n\n[When asked about this, the user answered: \"{self.secrets.scrub(said)[0]}\"]" if said else result
+
+    def _run(self, name: str, arguments: str) -> str:
         try:
             args = json.loads(arguments or "{}")
             if not isinstance(args, dict):

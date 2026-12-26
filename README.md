@@ -950,7 +950,8 @@ protocol is described at the top of `voice.py`.
   because an approval given by ear cannot show you what you are approving.
 * **Questions are asked aloud.** A search query or a research topic is read
   to you before it is sent, and what you say next is the answer. Only a plain
-  yes or no counts, within five minutes. "Yes to all" covers later searches
+  yes or no counts, within five minutes; a full sentence does too, if it plainly
+  says to go ahead ("yes, I do want you to look at my mail"). "Yes to all" covers later searches
   in that conversation, where the question offers it. Wider approvals cannot
   be given by voice. A long topic is read only as far as its first words; say
   "details" to hear all of it. Anything else you say withdraws the question

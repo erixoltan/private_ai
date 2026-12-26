@@ -14,7 +14,8 @@ model's reasoning, short lines saying what is being done, and questions.
   user has said yes to that in the conversation.
 * A permission question is put to the user aloud, and what they say next
   answers it. Only a plain yes or no counts, and only for a few minutes.
-  Anything else withdraws the question and is taken as a new message.
+  Anything else withdraws the question and is taken as a new message. More
+  than a bare yes or no is passed on to the model, with the tool's result.
 * A long question is cut short when it is said, and says so. "Details" has it
   read in full, and leaves it open.
 * Research runs in the background. When a report is back the model is told
@@ -64,7 +65,8 @@ from private_ai.web import LOCAL_HOSTS, MAX_BODY, ApiError, App, Turn, WebUI
 
 QUESTION_SECONDS = 300  # how long a spoken question can still be answered
 SPOKEN_WORDS = 25  # of what is being approved; a listener cannot skim, so more is only read on request
-ANSWER_WORDS = 8  # an answer is short; anything longer is a new message
+ANSWER_WORDS = 8  # an answer is short; anything longer is a new message, unless it is plainly a yes (_LONG_YES)
+LONG_ANSWER_WORDS = 40
 STOP_WAIT = 30  # seconds to let a stopped turn finish before a new one is refused
 MAX_NOTE = 8000
 MAX_HEARD = 20_000
@@ -89,6 +91,16 @@ PROGRESS = {
 
 _YES = ("yes", "yeah", "yep", "yup", "sure", "okay", "ok", "please do", "go ahead", "do it", "go for it", "confirm")
 _NO = ("no", "nope", "nah", "don't", "do not", "cancel", "never mind", "nevermind", "stop")
+# People also answer in a full sentence: "Yes, I do want you to look at my email and tell me what matters". It has to
+# say yes and then say to go on; "yeah I was thinking about the garden" is no answer. Nor is a yes with a condition.
+_LONG_YES = re.compile(
+    r"^(yes|yeah|yep|yup|sure|okay|ok)( \w+)? (please|go ahead|do (it|that|so)|that's (fine|okay|ok)|"
+    r"i (do |really |definitely )?want you to|(i'd|i would) (really )?like you to|"
+    r"you (can|may|should) (go|do|look|search|check|read|open|use|start|add|save|remember))\b"
+)
+_CONDITION = re.compile(
+    r"\b(but|except|unless|instead|rather|only|just|first|before|not|don't|won't|never|wait|actually|however|different|without|if)\b"
+)
 _ALL = re.compile(r"\b(all|always|every|everything|whole conversation|from now on|stop asking|don't ask|do not ask)\b")
 _DETAILS = re.compile(r"\b(details?|read (it|that|them|the (rest|topic|question))|(whole|full|entire) (thing|topic|question)|hear (it|the rest))\b")
 _URL = re.compile(r"https?://([^/\s]+)\S*")
@@ -105,15 +117,19 @@ def spoken_answer(text: str, choices: dict[str, str]) -> str | None:
     of the session, where the question offers it) can be given by voice."""
     said = re.sub(r"[^\w' ]+", " ", text.lower().replace("’", "'"))
     said = " ".join(said.split())
-    if not said or len(said.split()) > ANSWER_WORDS:
+    if not said:
         return None
+    if len(said.split()) > ANSWER_WORDS:
+        # Only ever a yes to this one question: "all" in a long sentence may be about something else.
+        plain = len(said.split()) <= LONG_ANSWER_WORDS and _LONG_YES.search(said) and not _CONDITION.search(said)
+        return "y" if plain and "y" in choices else None
 
     def starts(words: tuple[str, ...]) -> bool:
         return any(said == w or said.startswith(w + " ") for w in words)
 
     if starts(_NO):
         return "n" if "n" in choices else None
-    if starts(_YES):
+    if starts(_YES) and not re.search(r"\b(but|except|unless|instead)\b", said):
         if "a" in choices and _ALL.search(said):
             return "a"
         return "y" if "y" in choices else None
@@ -315,6 +331,8 @@ class VoiceApp(App):
                     return {"conversation": conversation_id, "from": resume, "answered": None}
                 answer = spoken_answer(text, question["choices"]) if fresh else None
                 if answer:
+                    if len(text.split()) > 3:  # it may ask for something besides; the model is told the words
+                        self.agents[conversation_id].toolbox.said_in_answer = text.strip()
                     with turn.changed:
                         resume = len(turn.events)
                     self.answer(conversation_id, question_id, answer)

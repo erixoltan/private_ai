@@ -69,9 +69,9 @@ class DesktopTest(unittest.TestCase):
         thread, state = self.serve()
         self.assertEqual(state["pid"], os.getpid())
         self.assertEqual(desktop.state_path().stat().st_mode & 0o777, 0o600)
-        self.assertEqual(desktop.alive(state), {"running": [], "waiting": []})
+        self.assertEqual(desktop.alive(state)["running"], [])
         self.assertIsNone(desktop.alive({**state, "token": "wrong"}))
-        self.assertEqual(desktop.stop(state), {"running": [], "waiting": []})
+        self.assertEqual(desktop.stop(state)["running"], [])
         thread.join(5)
         self.assertFalse(thread.is_alive())
         self.assertIsNone(desktop.stop(state))  # not running: nothing to stop
@@ -160,6 +160,32 @@ class DesktopTest(unittest.TestCase):
         url = opened.call_args[0][0]
         self.assertNotIn(state["token"], url)
         self.assertEqual(get(url)[0], 303)
+
+    def test_opening_replaces_an_older_server_unless_it_is_busy(self):
+        args = mock.Mock(
+            port=None, quit_when_closed=False, trust=None, window="tab", serve=False, install=False, uninstall=False,
+            login=False, status=False, stop=False, restart=False,
+        )
+        state = {"port": 1234, "token": "t", "options": {"port": 1234, "trust": "project"}}
+        job = [{"kind": "research", "id": "r"}]
+        for activity, replaced in (
+            ({"running": []}, True),  # from before servers said which version they are
+            ({"running": [], "code": "older"}, True),
+            ({"running": job, "code": "older"}, False),
+            ({"running": [], "code": desktop.stamp()}, False),
+        ):
+            with (
+                mock.patch.object(desktop, "read_state", return_value=state),
+                mock.patch.object(desktop, "alive", return_value=activity),
+                mock.patch.object(desktop, "stop") as stop,
+                mock.patch.object(desktop, "start", return_value=state) as start,
+                mock.patch.object(desktop, "_call", return_value={"ticket": "x"}),
+                mock.patch.object(desktop, "open_window"),
+            ):
+                self.assertEqual(desktop.run(args, self.providers, "fake", "ask"), 0)
+            self.assertEqual((stop.called, start.called), (replaced, replaced), activity)
+            if replaced:
+                self.assertEqual(start.call_args[0][0], {"port": 1234, "trust": "project"})
 
     def test_app_window_uses_a_browser_that_can(self):
         with mock.patch.object(desktop, "app_browser", return_value=["/x/chrome"]):

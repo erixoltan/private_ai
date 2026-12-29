@@ -1146,9 +1146,41 @@ $("research-form").onsubmit = async (event) => {
 
 let activitySeen = null;
 
+// ---- a newer version ----
+// The server starts itself again when private_ai's code has changed (see
+// update.py). This page is then the old one, and loads itself again as soon as
+// that disturbs nothing; until then it offers a button.
+
+let pageCode = null; // the version of the server this page came from
+let touchedAt = Date.now(); // when the user last did something here
+for (const kind of ["pointerdown", "keydown", "wheel"]) addEventListener(kind, () => (touchedAt = Date.now()), { passive: true });
+
+function undisturbed() {
+  if (running || codingNext || attached.length || $("input").value.trim() || document.querySelector("dialog[open]")) return false;
+  return document.hidden || (Date.now() - touchedAt > 20000 && !researchShown && nearBottom()); // not under a reader's eyes
+}
+function drawUpdate({ code, update }) {
+  pageCode = pageCode || code;
+  const old = code !== pageCode;
+  if (old && undisturbed()) return location.reload();
+  const [text, button] = old
+    ? ["private_ai has been updated.", "Reload this page"]
+    : {
+        waiting: ["A new version of private_ai is ready. It starts when what is running now has finished.", "Stop it and restart now"],
+        failed: ["A new version of private_ai was found, but it does not start, so this one carries on. The reason is in app.log in the data folder.", ""],
+        manual: ["A new version of private_ai is ready. To use it, stop private-ai web in its terminal and start it again.", ""],
+      }[update] || ["", ""];
+  $("update").hidden = !text;
+  if ($("update-text").textContent !== text) $("update-text").textContent = text; // said aloud once, not every time
+  $("update-act").textContent = button;
+  $("update-act").hidden = !button;
+  $("update-act").onclick = () => (old ? location.reload() : post("/api/restart").catch(() => {}));
+}
+
 async function pollActivity() {
   try {
     const activity = await api("/api/activity");
+    drawUpdate(activity);
     const seen = JSON.stringify(activity);
     if (seen !== activitySeen) {
       const first = activitySeen === null;

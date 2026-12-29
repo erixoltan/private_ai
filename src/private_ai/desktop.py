@@ -9,9 +9,11 @@ for a dock or taskbar icon instead:
 * The server stays up after the window is closed, so reminders, replies and
   research carry on. With --quit-when-closed it stops itself once no page has
   asked for anything for a while and nothing is running.
+* When the code changes (a `git pull`), the server starts itself again as the
+  new version once nothing is running (see update.py). Opening the window on a
+  server that is still an older version does the same first.
 * `private-ai app --restart` stops it and starts it again with the same
-  options, which is how a newer version of the code is picked up. --stop and
-  --status do what they say.
+  options, whatever is running. --stop and --status do what they say.
 * `private-ai app --install` puts an icon in the applications menu (Linux) or
   an application in ~/Applications (macOS); with --login the server also
   starts when you log in.
@@ -44,6 +46,7 @@ from pathlib import Path
 
 from private_ai.providers import Provider
 from private_ai.store import Store, _write_private, data_dir
+from private_ai.update import Watch, stamp
 from private_ai.web import COOKIE, App, make_server
 
 DEFAULT_PORT = 8767
@@ -144,6 +147,8 @@ def serve(providers: dict[str, Provider], default_provider: str, trust: str, opt
     state = {"port": server.server_port, "token": server.token, "pid": os.getpid(), "options": options}
     _write_private(state_path(), json.dumps(state))
     _log(f"started on port {server.server_port}")
+    watch = server.watch = Watch(server, restarts=True, log=_log)
+    watch.start()
 
     if threading.current_thread() is threading.main_thread():
 
@@ -154,7 +159,7 @@ def serve(providers: dict[str, Provider], default_provider: str, trust: str, opt
 
     if options.get("quit_when_closed"):
 
-        def watch():
+        def quit_when_quiet():
             while True:
                 time.sleep(min(5, QUIET_SECONDS / 3))
                 if app.activity()["running"]:
@@ -164,7 +169,7 @@ def serve(providers: dict[str, Provider], default_provider: str, trust: str, opt
                     server.shutdown()
                     return
 
-        threading.Thread(target=watch, daemon=True).start()
+        threading.Thread(target=quit_when_quiet, daemon=True).start()
 
     try:
         server.serve_forever()
@@ -174,7 +179,16 @@ def serve(providers: dict[str, Provider], default_provider: str, trust: str, opt
         replies, jobs = app.shutdown()
         server.server_close()
         _log(f"stopped ({replies} unfinished replies lost, {jobs} research jobs stopped)")
+    if watch.restart:
+        _become({**options, "port": state["port"]})
     return 0
+
+
+def _become(options: dict) -> None:
+    """Turn this process into a server running the code now on disk. It stays
+    the same process, so whatever started it, such as the login, still has it."""
+    sys.stdout.flush()
+    os.execv(sys.executable, _launcher(["--serve", *option_args(options)]))
 
 
 def start(options: dict) -> dict:
@@ -515,9 +529,13 @@ def run(args, providers: dict[str, Provider], default_provider: str, trust: str)
             if state:  # the same options as before, unless given again
                 options = {**state["options"], **{k: v for k, v in options.items() if v not in (None, False)}}
             state = start(options)
-            print(f"Restarted on port {state['port']}. A page left open carries on; reload it to get a changed page.")
+            print(f"Restarted on port {state['port']}. A page left open carries on.")
             return 0
 
+        if activity is not None and activity.get("code") != stamp() and not activity["running"]:
+            stop(state)  # it is an older version than this, and nothing is lost by replacing it
+            options = {**state["options"], **{k: v for k, v in options.items() if v not in (None, False)}}
+            activity = None
         if activity is None:
             state = start(options)
         ticket = _call(state, "/api/ticket", "POST")["ticket"]

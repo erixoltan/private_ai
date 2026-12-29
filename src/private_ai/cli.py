@@ -155,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         help="stop the server once no window has been open for a few minutes and nothing is running "
         "(default: it keeps running)",
     )
-    p_app.add_argument("--restart", action="store_true", help="stop the server and start it again, to pick up new code")
+    p_app.add_argument("--restart", action="store_true", help="stop the server and start it again at once, whatever is running")
     p_app.add_argument("--stop", action="store_true", help="stop the server")
     p_app.add_argument("--status", action="store_true", help="say whether the server is running")
     p_app.add_argument("--serve", action="store_true", help="be the server, in this terminal (what the others start)")

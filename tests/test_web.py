@@ -255,7 +255,8 @@ class WebTest(unittest.TestCase):
         question_id = next(iter(turn.questions))
         self.get_json(f"/api/conversations/{cid}/answer", method="POST", body={"id": question_id, "answer": "y"})
         self.wait_for(lambda: turn.done)
-        self.assertEqual(self.get_json("/api/activity")[1], {"running": [], "waiting": []})
+        activity = self.get_json("/api/activity")[1]
+        self.assertEqual((activity["running"], activity["waiting"]), ([], []))
         self.assertEqual(self.store.load(cid)["messages"][-1]["content"], "It says plum.")
 
     def test_a_coding_task_is_started_from_the_page_and_stays_one(self):

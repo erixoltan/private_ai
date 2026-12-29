@@ -207,5 +207,6 @@ or delete it whenever you like.
 * **A provider's default model is refused or missing.** List what your account
   can use with `private-ai check NAME`, then set `model = "..."` under
   `[providers.NAME]`, or pass `--model`.
-* **After `git pull`**, run `private-ai app --restart` if the desktop app is
-  running.
+* **After `git pull`**, the desktop app restarts itself within seconds, or when
+  what it is doing has finished. If it seems to be the old version still, run
+  `private-ai app --restart`.

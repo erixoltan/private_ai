@@ -284,7 +284,7 @@ the same page for a dock or taskbar icon:
 
     private-ai app             # open the window, starting the server in the background if needed
     private-ai app --status    # is the server running, and is it busy
-    private-ai app --restart   # stop it and start it again, to pick up new code
+    private-ai app --restart   # stop it and start it again, after changing the config file, say
     private-ai app --stop
     private-ai app --install   # add a Private AI icon to your applications
     private-ai app --uninstall
@@ -303,10 +303,16 @@ the same page for a dock or taskbar icon:
   the icon's right-click menu has Restart and Stop. Then pin it: on Linux,
   find Private AI in your applications; on a Mac, drag it to the Dock from the
   Applications folder inside your home folder.
-* **After changing the code** (a `git pull`, say) run
-  `private-ai app --restart`. It restarts with the options it had. A page left
-  open keeps working; reload it to get a changed page. Replies and research
-  that were running are stopped, and it tells you so.
+* **After changing the code** (a `git pull`, say) there is nothing to do. The
+  server notices within seconds, checks that the new version starts, and
+  restarts itself once no reply or research is running. A page left open
+  reloads itself, or shows a button if you are in the middle of something.
+  While something is running, the page offers to stop it and restart now. If
+  the new version does not start, the old one carries on and `app.log` says
+  why. What you allowed "for this session" is asked again after a restart.
+  `private-ai app --restart` restarts at once, with the options it had; replies
+  and research that were running are stopped, and it tells you so. Use it after
+  changing the config file, which is not watched.
 * **Keys.** An icon does not see what your terminal's shell sets, so API keys
   must be in the config file, not only in environment variables.
 
@@ -333,7 +339,8 @@ you; `app.log` beside it says when it started and stopped.
 
 5. Drag Private AI from `~/Applications` to the Dock.
 
-To update: `git pull`, then `PYTHONPATH=src python3 -m private_ai app --restart`.
+To update: `git pull`. The server restarts itself as the new version.
+(A server from before it could do this has to be replaced once: click the icon.)
 (With `pip install -e .` done once, `private-ai` works in place of
 `PYTHONPATH=src python3 -m private_ai`.)
 

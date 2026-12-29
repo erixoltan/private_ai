@@ -42,6 +42,10 @@ Work goes on in the background for as long as the server runs:
 
 The page also shows the schedule and the reminders that have come due. A
 reminder stays on the page until the user dismisses it there.
+
+The page's own files are read when the server starts, so that page and server
+are always the same version. When the code on disk has changed since, the page
+says so (see update.py).
 """
 
 from __future__ import annotations
@@ -53,6 +57,7 @@ import secrets
 import threading
 import time
 import webbrowser
+from contextlib import contextmanager
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -67,6 +72,7 @@ from private_ai.client import ProviderError, local_models, retention_line
 from private_ai.providers import Provider
 from private_ai.store import Store
 from private_ai.tools import Stopped
+from private_ai.update import Watch, stamp
 from private_ai.workspaces import WorkspaceError
 
 STATIC = Path(__file__).with_name("web_static")
@@ -1078,9 +1084,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ticket": self.server.new_ticket()})
             if method == "POST" and url.path == "/api/quit":
                 self._json({"ok": True})
+                if self.server.watch:
+                    self.server.watch.restart = False
                 threading.Thread(target=self.server.shutdown, daemon=True).start()  # shutdown waits for the loop
                 return
-            self._route(method, url.path, query)
+            if method == "POST" and url.path == "/api/restart":
+                if not self.server.watch or self.server.watch.status != "waiting":
+                    raise ApiError(409, "there is no new version waiting to start")
+                self.server.watch.now.set()
+                return self._json({"ok": True})
+            if method == "GET":
+                return self._route(method, url.path, query)
+            with self.server.working():
+                self._route(method, url.path, query)
         except ApiError as e:
             self._json({"error": str(e)}, e.status)
         except (BrokenPipeError, ConnectionResetError):
@@ -1135,11 +1151,12 @@ class Handler(BaseHTTPRequestHandler):
         job = re.fullmatch(r"/api/research/([\w-]+)(/stop)?", path)
 
         if method == "GET" and static in STATIC_TYPES:
-            self._send(200, (STATIC / static).read_bytes(), STATIC_TYPES[static])
+            self._send(200, self.server.static[static], STATIC_TYPES[static])
         elif method == "GET" and path == "/api/state":
             self._json(app.state())
         elif method == "GET" and path == "/api/activity":
-            self._json(app.activity())
+            watch = self.server.watch
+            self._json({**app.activity(), "code": self.server.code, "update": watch.status if watch else ""})
         elif method == "GET" and path == "/api/models":
             self._json(app.models(query.get("provider", [""])[0]))
         elif method == "GET" and path == "/api/assessment":
@@ -1307,6 +1324,34 @@ class Server(ThreadingHTTPServer):
         self.last_seen = time.monotonic()  # when a page that holds the cookie last asked for anything
         self.tickets: dict[str, float] = {}
         self.ticket_lock = threading.Lock()
+        self.code = stamp()  # which version this is
+        self.static = {name: (STATIC / name).read_bytes() for name in STATIC_TYPES}
+        self.watch: Watch | None = None
+        self.work_lock = threading.Lock()
+        self.requests = 0  # being answered now that may change something
+        self.closed = False  # about to start again as a newer version
+
+    @contextmanager
+    def working(self):
+        """Around a request that may change something or start work, so that a restart does not cut it off."""
+        with self.work_lock:
+            if self.closed:
+                raise ApiError(503, "private_ai is restarting as a newer version. Try again in a few seconds.")
+            self.requests += 1
+        try:
+            yield
+        finally:
+            with self.work_lock:
+                self.requests -= 1
+
+    def close_to_work(self, force: bool = False) -> bool:
+        """Take on nothing more, if nothing is going on that a restart would cut off (or force)."""
+        with self.ticket_lock:
+            opening = any(until > time.monotonic() for until in self.tickets.values())  # a window on its way
+        with self.work_lock:
+            busy = self.requests or opening or self.app.activity()["running"] or self.app.google_sign_in["pending"]
+            self.closed = force or not busy
+            return self.closed
 
     def new_ticket(self) -> str:
         """A secret that opens the page once, within a minute."""
@@ -1336,6 +1381,8 @@ def run_web(
     except OSError as e:
         print(f"error: cannot listen on port {port} ({e.strerror}); try --port with another number")
         return 2
+    server.watch = Watch(server)
+    server.watch.start()
     print("private_ai web interface, for this machine only. Open:\n")
     print(f"  http://127.0.0.1:{server.server_port}/?token={server.token}\n")
     print("The link works only while this program is running. Press Ctrl-C to stop.")

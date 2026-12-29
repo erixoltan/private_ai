@@ -38,6 +38,11 @@ button.quiet { border-color: transparent; background: none; color: var(--muted);
 /* The two lists in the side panel: conversations, then research. */
 .items { flex: 1 1 0; min-height: 60px; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
 #research-list { flex-grow: 0.7; }
+#workspaces h2, #conversations-heading { display: flex; align-items: center; justify-content: space-between; margin: 4px 0 2px;
+  font-size: 13px; color: var(--muted); }
+#workspaces h2 button { padding: 0 8px; font-size: 16px; }
+#workspace-list { flex: none; min-height: 0; max-height: 24vh; }
+#workspace-list .open { padding: 4px 8px; }
 .items li { display: flex; align-items: center; border-radius: 6px; margin-bottom: 3px; border-left: 4px solid transparent; }
 .items li[data-color] { background: var(--tint); border-left-color: var(--edge); }
 .items li.current { outline: 2px solid var(--text); outline-offset: -2px; }
@@ -52,7 +57,11 @@ button.quiet { border-color: transparent; background: none; color: var(--muted);
 #waiting-list, #reminder-list { flex: none; min-height: 0; max-height: 30vh; }
 #reminder-list li { background: var(--bg); border-left-color: var(--cloud); padding-left: 6px; }
 #reminder-list button:not(.open) { flex: none; padding: 2px 8px; margin-right: 4px; font-size: 13px; }
-.items .delete { border: 0; background: none; color: var(--muted); padding: 4px 8px; }
+.items .delete, .items .rename { border: 0; background: none; color: var(--muted); padding: 4px 6px; }
+.items .rename { opacity: 0; }
+.items li:hover .rename, .items .rename:focus-visible { opacity: 1; }
+@media (hover: none) { .items .rename { opacity: 1; } }
+.items .rename:hover { color: var(--accent); }
 .items .delete:hover { color: var(--warn); }
 
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -150,7 +159,7 @@ details.thinking div { white-space: pre-wrap; overflow-wrap: anywhere; margin-to
 #code-folders .delete:hover { color: var(--warn); }
 #code-setup .hint { grid-column: 1 / -1; margin: 0; }
 #code-setup .hint.problem { color: var(--warn); }
-#composer { display: grid; grid-template-columns: 1fr auto; gap: 6px 8px; padding: 8px 16px 12px; border-top: 1px solid var(--line); }
+#composer { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 8px; padding: 8px 16px 12px; border-top: 1px solid var(--line); }
 #status { grid-column: 1 / -1; display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin: 0;
   font-size: 13px; color: var(--muted); overflow-wrap: anywhere; text-align: right; }
 #status-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--muted); }
@@ -159,6 +168,15 @@ details.thinking div { white-space: pre-wrap; overflow-wrap: anywhere; margin-to
 #status.asking #status-dot, #status.quiet #status-dot { border-color: var(--cloud); background: var(--cloud); animation: none; }
 @keyframes pulse { 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { #status-dot { animation: none !important; } }
+#attached { grid-column: 1 / -1; }
+#attached-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
+#attached-list li { padding: 2px 4px 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
+  font-size: 14px; overflow-wrap: anywhere; }
+#attached-list li.problem { padding-right: 4px; border-color: var(--warn); color: var(--warn); }
+#attached-list button { border: 0; background: none; color: var(--muted); padding: 0 6px; }
+#attached-list button:hover { color: var(--warn); }
+#attached-note { margin: 4px 0 0; }
+#attach { align-self: start; padding: 8px 10px; }
 #input { resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 /* The button says what pressing it would do: nothing to send, send what is typed, or stop the work. */
 #send, #stop { min-width: 76px; color: var(--bg); font-weight: 600; }
@@ -176,12 +194,28 @@ dialog h2 { margin: 0; font-size: 17px; }
 #changes h3 { margin: 12px 0 4px; font-size: 14px; overflow-wrap: anywhere; }
 #changes pre { margin: 0 0 8px; padding: 8px 10px; max-height: 40vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); font-size: 12px; }
 #changes-undo { margin: 12px 0; padding-top: 10px; border-top: 1px solid var(--line); }
-#changes-open { margin-left: auto; }
+#workspace-row { flex: none; margin-left: auto; font-size: 13px; color: var(--muted); }
+#workspace { max-width: 180px; padding: 3px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+#title-bar button { flex: none; }
+#workspace-create label, #workspace-form label { display: block; margin: 10px 0; }
+#workspace-create input:not([type]), #workspace-form input:not([type]), #workspace-form textarea { display: block; width: 100%; }
+#workspace-create input:not([type]), #workspace-details input:not([type]), #workspace-form textarea { padding: 6px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+#workspace-details h3 { margin: 12px 0 2px; font-size: 14px; }
+#workspace-files, #workspace-include { margin: 0 0 8px; padding: 0; list-style: none; max-height: 24vh; overflow-y: auto; }
+#workspace-files li, #workspace-include li { padding: 3px 0; overflow-wrap: anywhere; }
+#workspace-include li { display: flex; gap: 8px; align-items: baseline; border-bottom: 1px solid var(--line); }
+#workspace-include span { flex: 1; min-width: 0; }
+#workspace-include-form { display: flex; gap: 6px; }
+#workspace-include-form input { flex: 1; min-width: 0; }
+#workspace-remove { color: var(--warn); }
 .ask .instead { display: flex; gap: 8px; margin-top: 8px; }
 .ask .instead input { flex: 1; min-width: 0; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
 .hint { margin: 4px 0 12px; font-size: 13px; color: var(--muted); }
 .hint.problem { color: var(--warn); }
 #google-status { margin: 0 0 8px; font-weight: 600; }
+#rename-form { display: flex; gap: 8px; margin: 12px 0; }
+#rename-title { flex: 1; min-width: 0; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 #research-form { display: flex; gap: 8px; align-items: flex-start; }
 #research-form textarea { flex: 1; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 #research-view { flex: 1; overflow-y: auto; padding: 16px; }

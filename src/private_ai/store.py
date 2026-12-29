@@ -6,8 +6,10 @@
         changes/<id>.json                files the assistant changed in it, as they were (see changes.py)
         pages/<hash>.json                web pages the agent has read, with address and date
         captures/<when>-<name>.md        pages the user sent from their own browser (see web.py), as text
+        attachments/<id>.json            the text of files the user attached to a conversation (see web.py)
         capture.key                      what the browser extension must show to send one
         research/<id>.json               research reports, with their notes and sources
+        projects.json                    which folders are projects, and what may be read in them (see workspaces.py)
         schedule.json                    tasks and events (see schedule.py)
 
 Files are created readable only by the user.
@@ -25,6 +27,7 @@ import time
 from pathlib import Path
 
 from private_ai.schedule import Schedule
+from private_ai.workspaces import Workspaces
 
 
 def data_dir() -> Path:
@@ -58,6 +61,11 @@ def merge_reached(target: dict, source: dict) -> None:
     target["reached"] = {**worst, "complete": ours["complete"] and theirs["complete"]}
 
 
+def attached_to(conversation: dict) -> list[dict]:
+    """The files attached to a conversation's messages, oldest first: id, name and length of each."""
+    return [a for m in conversation["messages"] for a in m.get("attachments") or []]
+
+
 class Store:
     def __init__(self, root: Path | None = None):
         self.root = root or data_dir()
@@ -72,8 +80,11 @@ class Store:
         self.research.mkdir(exist_ok=True, mode=0o700)
         self.captures = self.root / "captures"
         self.captures.mkdir(exist_ok=True, mode=0o700)
+        self.attachments = self.root / "attachments"
+        self.attachments.mkdir(exist_ok=True, mode=0o700)
         self.capture_key_path = self.root / "capture.key"
         self.memory_path = self.root / "memory.md"
+        self.workspaces = Workspaces(self.root)
         self.schedule = Schedule(self.root / "schedule.json")
 
     # ---- conversations ----
@@ -95,8 +106,10 @@ class Store:
             raise FileNotFoundError(conversation_id)
         return self.conversations / f"{conversation_id}.json"
 
-    def save(self, conversation: dict) -> None:
-        conversation["updated"] = time.time()
+    def save(self, conversation: dict, touch: bool = True) -> None:
+        """touch: whether this counts as using the conversation, which puts it at the top of the list."""
+        if touch:
+            conversation["updated"] = time.time()
         if not conversation["title"]:
             first = next((m["content"] for m in conversation["messages"] if m["role"] == "user"), "")
             conversation["title"] = " ".join(first.split())[:60]
@@ -105,9 +118,92 @@ class Store:
     def load(self, conversation_id: str) -> dict:
         return json.loads(self._path(conversation_id).read_text(encoding="utf-8"))
 
+    def stays_private(self, conversation: dict, workspace_id: str | None) -> None:
+        """Refuse to let what was said in a project for local models only out of it."""
+        workspace = self.workspaces.get(conversation.get("workspace"))
+        if workspace and workspace["local_only"] and workspace_id != workspace["id"]:
+            raise ValueError(f"{workspace['name']} is for local models only, so what is said there cannot be moved out of it.")
+
+    def set_workspace(self, conversation_id: str, workspace_id: str | None) -> dict:
+        """Put a conversation into a project, or take it out of the one it is in."""
+        conversation = self.load(conversation_id)
+        if conversation.get("mode"):
+            raise ValueError("a coding task or a voice conversation cannot be in a project")
+        if workspace_id and self.workspaces.get(workspace_id) is None:
+            raise ValueError("no such project")
+        self.stays_private(conversation, workspace_id)
+        conversation["workspace"] = workspace_id
+        self.save(conversation, touch=False)
+        return conversation
+
+    def rename(self, conversation_id: str, title: str) -> dict:
+        """Give a conversation the user's own title, which the model's choice then never replaces."""
+        conversation = self.load(conversation_id)
+        conversation.update(title=title, named=True)
+        self.save(conversation, touch=False)
+        return conversation
+
     def delete(self, conversation_id: str) -> None:
-        self._path(conversation_id).unlink(missing_ok=True)
+        path = self._path(conversation_id)
+        try:
+            attached = attached_to(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            attached = []
+        path.unlink(missing_ok=True)
         self._changes_path(conversation_id).unlink(missing_ok=True)
+        # What was attached goes too, unless its message was moved to another conversation.
+        used = self._attachments_used() if attached else set()
+        for a in attached:
+            if a["id"] not in used:
+                self.delete_attachment(a["id"])
+
+    # ---- files the user attached to a message ----
+    #
+    # Only the text is kept: the file itself stays where the user has it. The
+    # message it came with names it, so it goes wherever that message goes.
+
+    def _attachment_path(self, attachment_id: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{16}", attachment_id):
+            raise FileNotFoundError(attachment_id)
+        return self.attachments / f"{attachment_id}.json"
+
+    def save_attachment(self, name: str, text: str) -> dict:
+        """Keep the text of a file. Returns what a message says of it: id, name and length."""
+        about = {"id": secrets.token_hex(8), "name": name, "chars": len(text)}
+        whole = {**about, "added": time.time(), "text": text}
+        _write_private(self._attachment_path(about["id"]), json.dumps(whole, ensure_ascii=False))
+        return about
+
+    def load_attachment(self, attachment_id: str) -> dict | None:
+        try:
+            return json.loads(self._attachment_path(attachment_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def delete_attachment(self, attachment_id: str) -> None:
+        self._attachment_path(attachment_id).unlink(missing_ok=True)
+
+    def _attachments_used(self) -> set[str]:
+        """Every id a conversation may refer to. Looked for in the files as they
+        are, so that one too damaged to be read still keeps what is its own."""
+        used = set()
+        for path in self.conversations.glob("*.json"):
+            try:
+                used |= set(re.findall(r"\b[0-9a-f]{16}\b", path.read_text(encoding="utf-8", errors="replace")))
+            except FileNotFoundError:
+                continue
+        return used
+
+    def attachment_used(self, attachment_id: str) -> bool:
+        return attachment_id in self._attachments_used()
+
+    def sweep_attachments(self, older_than: float = 86400) -> None:
+        """Remove those that were chosen but never sent, or whose message was not saved."""
+        old = [p for p in self.attachments.glob("*.json") if time.time() - p.stat().st_mtime > older_than]
+        used = self._attachments_used() if old else set()
+        for path in old:
+            if path.stem not in used:
+                path.unlink(missing_ok=True)
 
     # ---- what a conversation changed in the user's files (see changes.py) ----
 
@@ -145,6 +241,9 @@ class Store:
         if target_id == source_id:
             raise ValueError("that is the conversation it is already in")
         target = self.load(target_id) if target_id else self.new_conversation()
+        if not target_id and source.get("workspace"):
+            target["workspace"] = source["workspace"]
+        self.stays_private(source, target.get("workspace"))
 
         merge_reached(target, source)
         target["messages"] += messages[start:end]
@@ -170,14 +269,16 @@ class Store:
                 continue  # a damaged file should not hide the others
         return sorted(found, key=lambda c: c["updated"], reverse=True)
 
-    def search(self, query: str, exclude_id: str | None = None, limit: int = 8) -> list[dict]:
-        """Keyword search over what was said in earlier conversations."""
+    def search(self, query: str, exclude_id: str | None = None, limit: int = 8, local: bool = True) -> list[dict]:
+        """Keyword search over what was said in earlier conversations. local: whether a local model
+        will read what is found; if not, projects for local models only are passed over."""
         words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
         if not words:
             return []
         hits = []
+        closed = set() if local else self.workspaces.local_only_ids()
         for conv in self.list():
-            if conv["id"] == exclude_id:
+            if conv["id"] == exclude_id or conv.get("workspace") in closed:
                 continue
             for m in conv["messages"]:
                 content = m.get("content") or ""

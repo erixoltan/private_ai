@@ -13,11 +13,11 @@ from pathlib import Path
 
 from datetime import datetime
 
-from private_ai import assessment, identity, redact, schedule
+from private_ai import assessment, identity, redact, schedule, workspaces
 from private_ai.client import ProviderError, chat, chat_stream, check_model, context_window, local_models, reply_room, retention_line
 from private_ai.providers import Provider, config_path
-from private_ai.store import Store
-from private_ai.tools import CALENDAR_PREFIX, CAPTURE_PREFIX, MAIL_PREFIX, UI, Stopped, Toolbox, urls_in
+from private_ai.store import Store, attached_to
+from private_ai.tools import ATTACHMENT_PREFIX, CALENDAR_PREFIX, CAPTURE_PREFIX, MAIL_PREFIX, PROJECT_PREFIX, UI, Stopped, Toolbox, urls_in
 
 MAX_TOOL_ROUNDS = 25
 MAX_CODING_ROUNDS = 100
@@ -195,6 +195,32 @@ with no folder given look in the project and in all of these.
 {folders}
 """
 
+PROJECT_NOTE = """
+This conversation is part of the user's project "{name}". Its files are in
+{folder}. Relative paths start there. Other conversations in the project share
+them, so the files are where to look for what the project is about, and where
+to put what should be kept for it.
+- Read, list and search what belongs to the project freely. To answer a
+  question about it, look in the files rather than guessing.
+- The user approves each change. You can write text files such as notes and
+  .csv, but not Word, Excel or PDF files.
+- {file} describes the project to all its conversations: "name", "about",
+  "include" (a list of {{"path", "note"}} for files and folders elsewhere that
+  belong to it), and any other key worth sharing. When the user says something
+  lasting about the project, or that something else belongs to it, offer to
+  put it there. Keep the file valid JSON, and leave the rest of it as it is.
+{problem}
+In the folder now:
+{files}
+{about}{include}{details}"""
+
+ATTACHED_NOTE = """
+The user has attached these files to this conversation. Read one with
+`read_attachment` before you say anything about what is in it. You see its
+text only, not its pictures or layout, and you cannot change the file.
+{files}
+"""
+
 # What some models write when they mean to call a tool but get the form wrong.
 _CALL_AS_TEXT = re.compile(r"<tool_call>|</tool_call>|<function=|<\|tool_call|<function_call>|\[TOOL_CALLS\]")
 CALL_AS_TEXT_NOTE = (
@@ -283,6 +309,11 @@ def _transcript(messages: list[dict], limit: int) -> str:
     return "\n\n".join(lines)
 
 
+def with_attached(text: str, attachments: list[dict] | None) -> str:
+    """What the user said, as it is shown, saved and sent when files came with it."""
+    return f"{text}\n\n[Attached: {', '.join(a['name'] for a in attachments)}]".strip() if attachments else text
+
+
 def ready(provider: Provider) -> Provider:
     """The provider, or an error explaining which key is missing."""
     if provider.needs_key and not provider.api_key:
@@ -365,13 +396,36 @@ class Agent:
             content = m.get("content") or ""
             if m["role"] == "user" or (m["role"] == "tool" and content.startswith(("Web search results", "News headlines"))):
                 self.toolbox.known_urls |= urls_in(content)
-            if m["role"] == "tool" and content.startswith((MAIL_PREFIX, CALENDAR_PREFIX, CAPTURE_PREFIX)):
-                self.toolbox.outside_seen = True  # mail or a page read earlier is still in front of the model
+            if m["role"] == "tool" and content.startswith((MAIL_PREFIX, CALENDAR_PREFIX, CAPTURE_PREFIX, ATTACHMENT_PREFIX, PROJECT_PREFIX)):
+                self.toolbox.outside_seen = True  # mail, a file or a page read earlier is still in front of the model
 
     def _use_folders(self) -> None:
         """The conversation says which folders may be read; an interface may have changed that."""
-        named = self.conversation.get("folders", []) if self.coding else []
-        self.toolbox.policy.folders = [Path(f) for f in named]
+        if self.coding or self.voice:
+            self.toolbox.policy.folders = [Path(f) for f in self.conversation.get("folders", [])] if self.coding else []
+        else:
+            self.toolbox.use_workspace(self.store.workspaces.get(self.conversation.get("workspace")))
+
+    def _project_note(self, project: dict) -> str:
+        files = self.store.workspaces.files(project)
+        more = [f"- and {len(files) - workspaces.MAX_LISTED} more; use `find_files`"] if len(files) > workspaces.MAX_LISTED else []
+        places = "\n".join(
+            f"- {i['path']}" + (f": {i['note']}" if i["note"] else "")
+            + ("" if i["exists"] else " (not there now)")
+            + ("" if i["approved"] else " (the user has not allowed this one on the page yet, so reading it asks)")
+            for i in project["include"]
+        )
+        details = json.dumps(project["details"], ensure_ascii=False, indent=1) if project["details"] else ""
+        if len(details) > workspaces.MAX_ABOUT:
+            details = details[: workspaces.MAX_ABOUT] + f"\n[cut short; the rest is in {workspaces.FILE}]"
+        return PROJECT_NOTE.format(
+            name=project["name"], folder=project["folder"], file=workspaces.FILE,
+            problem=f"\nTell the user: {project['problem']}.\n" if project["problem"] else "",
+            files="\n".join([f"- {name}" for name in files[: workspaces.MAX_LISTED]] + more) or "(nothing yet)",
+            about=f"\nWhat the user says about it:\n{project['about']}\n" if project["about"] else "",
+            include=f"\nAlso part of the project:\n{places}\n" if places else "",
+            details=f"\nOther details from {workspaces.FILE}:\n{details}\n" if details else "",
+        )
 
     def _captures_line(self) -> str:
         latest = self.store.latest_capture()
@@ -406,6 +460,10 @@ class Agent:
             )
             if self.toolbox.policy.folders:
                 prompt += FOLDERS_NOTE.format(folders="\n".join(f"- {f}" for f in self.toolbox.policy.folders))
+        if self.toolbox.workspace:
+            prompt += self._project_note(self.toolbox.workspace)
+        if attached := [] if self.voice else attached_to(self.conversation):
+            prompt += ATTACHED_NOTE.format(files="\n".join(f"- {a['name']} (id {a['id']}, {a['chars']} characters)" for a in attached))
         if self.conversation.get("summary"):
             prompt += SUMMARY_NOTE.format(summary=self.conversation["summary"])
         if self.conversation.get("undone"):
@@ -480,12 +538,15 @@ class Agent:
             return
         conv["identity_tries"] = conv.get("identity_tries", 0) + 1
         opening = _transcript([m for m in conv["messages"] if m["role"] in ("user", "assistant")][:4], 1500)
-        conv.update(identity.choose(self.provider, self.model, opening) or {})  # else one more chance next message
+        look = identity.choose(self.provider, self.model, opening) or {}  # else one more chance next message
+        if conv.get("named"):
+            look.pop("title", None)  # the user chose the title
+        conv.update(look)
         self.store.save(conv)
 
     def _complete(self, messages: list[dict]) -> dict:
         # Saved reasoning is for the user to read; it is never sent back to a provider.
-        messages = [{k: v for k, v in m.items() if k not in ("thinking", "finish_reason")} for m in messages]
+        messages = [{k: v for k, v in m.items() if k not in ("thinking", "finish_reason", "attachments")} for m in messages]
         if self.toolbox.stopped():
             raise Stopped
         self.ui.status("waiting for the model")
@@ -587,20 +648,26 @@ class Agent:
             self._shown[id(stored)] = message
         self.conversation["messages"].append(stored)
 
-    def send(self, text: str) -> None:
+    def send(self, text: str, attachments: list[dict] | None = None) -> None:
         """Handle one user message: stream the reply, running tools as the model asks.
+        attachments: files that come with it, as Store.save_attachment describes them.
 
         The conversation is saved after every round of tool calls, so a long
         piece of work that is stopped or fails keeps what was done up to then.
         A message that got no further than its first reply is dropped."""
         messages = self.conversation["messages"]
+        self._use_folders()
+        project = self.toolbox.workspace
+        if project and project["local_only"] and not self.provider.is_local:
+            raise ProviderError(f"not sent. {project['name']} is for local models only; choose a local one, or change that in the project.")
         self._confirm_provider()
         kept = len(messages)  # how much of the conversation survives if this is cut off
         self._reveal, self._shown = self.provider.is_local and redact.reveal_to_local(), {}
-        self._take({"role": "user", "content": text})
+        message = {"role": "user", "content": with_attached(text, attachments)}
+        self._take({**message, "attachments": attachments} if attachments else message)
+        self.toolbox.attachments = attached_to(self.conversation)
         self.toolbox.new_message(text)
         self.toolbox.model = self.model
-        self._use_folders()
         self.partial = False
         self.conversation["provider"] = self.provider.name
         self.conversation["provider_local"] = self.provider.is_local

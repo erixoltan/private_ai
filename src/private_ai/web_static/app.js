@@ -22,6 +22,10 @@ let reminderCount = 0; // reminders that have come due and not been dismissed
 let project = ""; // the folder a new coding task works in unless another is chosen
 let projects = []; // folders coding tasks have worked in before
 let sandboxNote = ""; // how a coding task's commands run on this machine
+let workspaces = []; // the projects: a folder shared by the conversations in it. Not the project of a coding task.
+let openWorkspace = null; // id of the project whose conversations the side panel lists, or null for all of them
+let here = null; // id of the project the conversation on screen is in, or the one about to be started will be
+let conversations = []; // as last listed in the side panel
 let codingNext = false; // whether the conversation about to be started is a coding task
 
 async function api(path, options) {
@@ -246,14 +250,14 @@ let heardAt = 0; // when the last event of any kind was produced
 const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 function drawStatus() {
   const status = $("status");
-  $("send").classList.toggle("ready", Boolean($("input").value.trim()));
+  $("send").classList.toggle("ready", Boolean($("input").value.trim() || attached.some((f) => f.id || f.saved)));
   if (!running) {
     status.className = "";
     $("status-text").textContent = "Idle";
     return;
   }
   const now = Date.now() / 1000;
-  const text = doing ? doing.text : "starting";
+  const text = (doing && doing.text) || "starting";
   const asking = text === "waiting for your answer";
   const silent = now - heardAt;
   // Silence means something only while the model is the one producing ("the model is thinking",
@@ -295,7 +299,13 @@ async function follow(conversationId) {
       while ((end = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, end).trim();
         buffer = buffer.slice(end + 1);
-        if (line && current === conversationId) handle(conversationId, JSON.parse(line));
+        if (!line || current !== conversationId) continue;
+        try {
+          handle(conversationId, JSON.parse(line));
+        } catch (error) {
+          // A fault in this page, not a lost connection: the reply goes on, so keep following it.
+          console.error("could not show an event", error);
+        }
       }
     }
   } catch (error) {
@@ -323,24 +333,41 @@ async function refreshList() {
   project = state.project;
   projects = state.projects;
   sandboxNote = state.sandbox || "";
+  maxAttachment = state.max_attachment;
+  conversations = state.conversations;
+  workspaces = state.workspaces;
+  $("workspaces-problem").hidden = !state.workspaces_problem;
+  $("workspaces-problem").textContent = state.workspaces_problem;
+  if (openWorkspace && !workspaceOf(openWorkspace)) openWorkspace = null;
+  drawWorkspaces();
   const list = $("conversations");
   list.replaceChildren();
-  for (const c of state.conversations) {
+  const shown = state.conversations.filter((c) => !openWorkspace || c.workspace === openWorkspace);
+  if (!shown.length) list.append(el("li", "none", openWorkspace ? "None in this project yet." : "None yet."));
+  if (current && !researchShown) {
+    const c = state.conversations.find((x) => x.id === current); // it may be one the list leaves out
+    if (c) showIdentity(c);
+  }
+  for (const c of shown) {
     const item = el("li", c.id === current ? "current" : "");
     item.dataset.id = c.id;
     if (c.color) item.dataset.color = c.color;
-    if (c.id === current && !researchShown) showIdentity(c);
     item.append(el("span", "emoji", c.emoji || ""));
     const open = el("button", "open");
     open.type = "button";
     open.append(el("span", "title", c.title || "(untitled)"));
-    open.append(el("span", "date" + (c.waiting ? " running" : ""), c.waiting ? "waiting for you" : c.running ? "answering…" : (c.coding ? "code · " : "") + new Date(c.updated * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })));
+    open.append(el("span", "date" + (c.waiting ? " running" : ""), c.waiting ? "waiting for you" : c.running ? "answering…" : (c.coding ? "code · " : "") + (!openWorkspace && workspaceOf(c.workspace) ? workspaceOf(c.workspace).name + " · " : "") + new Date(c.updated * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })));
     open.onclick = () => openConversation(c.id);
+    const rename = el("button", "rename", "✎");
+    rename.type = "button";
+    rename.title = "Rename this conversation";
+    rename.setAttribute("aria-label", rename.title);
+    rename.onclick = () => renameConversation(c);
     const remove = el("button", "delete", "×");
     remove.type = "button";
     remove.title = "Delete this conversation";
     remove.onclick = () => deleteConversation(c);
-    item.append(open, remove);
+    item.append(open, rename, remove);
     list.append(item);
   }
   return state;
@@ -364,11 +391,179 @@ function drawTitle() {
 }
 function setCurrent(id) {
   current = id;
+  $("rename-open").hidden = !id;
   for (const item of $("conversations").children) item.classList.toggle("current", item.dataset.id === id);
   // Kept in the address so a reload comes back to the same conversation.
   history.replaceState(null, "", id ? "#" + id : location.pathname);
   refreshStanding();
 }
+// ---- projects ----
+
+const workspaceOf = (id) => workspaces.find((w) => w.id === id);
+
+function drawWorkspaces() {
+  const list = $("workspace-list");
+  list.replaceChildren();
+  const add = (id, name, title) => {
+    const item = el("li", openWorkspace === id ? "current" : "");
+    const open = el("button", "open");
+    open.type = "button";
+    open.title = title;
+    open.append(el("span", "title", name));
+    open.onclick = () => {
+      openWorkspace = id;
+      newConversation(false);
+    };
+    item.append(open);
+    list.append(item);
+  };
+  if (workspaces.length) add(null, "All conversations", "Conversations in every project and in none");
+  for (const w of workspaces) add(w.id, (w.asks ? "⚠ " : "") + w.name + (w.local_only ? " · local only" : ""), w.asks ? "Something in this project needs your attention: see its details" : w.folder);
+  const w = workspaceOf(openWorkspace);
+  $("conversations-heading").textContent = w ? "Conversations in " + w.name : "Conversations";
+  const select = $("workspace");
+  select.replaceChildren();
+  for (const { id, name } of [{ id: "", name: "None" }, ...workspaces]) {
+    const option = el("option", "", name);
+    option.value = id;
+    select.append(option);
+  }
+  setHere(here);
+}
+// movable: whether the conversation can be in a project at all.
+function setHere(id, movable) {
+  here = id && workspaceOf(id) ? id : null;
+  $("workspace").value = here || "";
+  $("workspace-open").hidden = !here;
+  if (movable !== undefined) $("workspace-row").hidden = !movable;
+  // A file put into one project is not something to mention in another conversation. It stays in its folder.
+  if (attached.some((f) => f.workspace && f.workspace !== here)) attached = attached.filter((f) => !f.workspace || f.workspace === here);
+  drawAttached();
+}
+$("workspace").onchange = async () => {
+  const chosen = $("workspace").value || null;
+  try {
+    if (current) await post(`/api/conversations/${current}/workspace`, { workspace: chosen });
+    if (openWorkspace) openWorkspace = chosen;
+    setHere(chosen);
+    if (!current) startingIn();
+    refreshList();
+  } catch (error) {
+    setHere(here);
+    addBlock("error", error.message);
+    lastBlock = null;
+  }
+};
+// What an empty conversation says of where it is.
+function startingIn() {
+  const w = workspaceOf(here);
+  showIdentity(w ? { title: "New conversation in " + w.name } : null);
+  clearTranscript(w ? `The assistant can read everything in the project “${w.name}”. Files you attach here are kept in ${w.folder}.` : WELCOME);
+}
+
+$("workspace-new").onclick = () => {
+  $("workspace-create-form").reset();
+  $("workspace-create-problem").textContent = "";
+  $("workspace-create").showModal();
+  $("workspace-create-name").focus();
+};
+$("workspace-create-close").onclick = () => $("workspace-create").close();
+$("workspace-create-form").onsubmit = async (event) => {
+  event.preventDefault();
+  let made;
+  try {
+    made = await post("/api/workspaces", {
+      name: $("workspace-create-name").value,
+      folder: $("workspace-create-folder").value,
+      local_only: $("workspace-create-local").checked,
+    });
+  } catch (error) {
+    $("workspace-create-problem").textContent = error.message;
+    return;
+  }
+  $("workspace-create").close();
+  await refreshList();
+  openWorkspace = made.id;
+  newConversation(false);
+  if (made.problem || made.include.some((i) => !i.approved)) showWorkspace(made.id);
+};
+
+let detailed = null; // id of the project the details dialog is about
+
+// fields: whether to fill in the boxes too, which would lose what is being typed in them.
+function drawWorkspace(w, fields) {
+  $("workspace-heading").textContent = w.name;
+  $("workspace-folder").textContent = w.folder;
+  $("workspace-problem").textContent = w.problem;
+  const files = $("workspace-files");
+  files.replaceChildren(...w.files.map((name) => el("li", "", name)));
+  if (!w.files.length) files.append(el("li", "hint", "None yet. Attach one in a conversation, or put it in the folder."));
+  const list = $("workspace-include");
+  list.replaceChildren();
+  for (const i of w.include) {
+    const item = el("li");
+    const what = el("span", "", i.path + (i.note ? " — " + i.note : "") + (i.exists ? "" : " (not there now)"));
+    if (!i.approved) what.append(el("p", "hint problem", "This was added to the project's file, but not by you on this page. It is not read without asking until you allow it."));
+    item.append(what);
+    const button = (label, action) => {
+      const b = el("button", "", label);
+      b.type = "button";
+      b.setAttribute("aria-label", label + ": " + i.path);
+      b.onclick = () => changeWorkspace("/" + action, { path: i.path });
+      item.append(b);
+    };
+    if (!i.approved && i.exists) button("Allow", "include");
+    button("Take out", "exclude");
+    list.append(item);
+  }
+  if (!fields) return;
+  $("workspace-name").value = w.name;
+  $("workspace-about").value = w.about;
+  $("workspace-local").checked = w.local_only;
+}
+async function showWorkspace(id) {
+  detailed = id;
+  drawWorkspace(await api("/api/workspaces/" + id), true);
+  if (!$("workspace-details").open) $("workspace-details").showModal();
+  $("workspace-details").scrollTop = 0;
+}
+async function changeWorkspace(action, body, fields) {
+  try {
+    drawWorkspace(await post("/api/workspaces/" + detailed + action, body), fields);
+    refreshList();
+    return true;
+  } catch (error) {
+    $("workspace-problem").textContent = error.message;
+    $("workspace-details").scrollTop = 0;
+    return false;
+  }
+}
+$("workspace-open").onclick = () => here && showWorkspace(here).catch(() => {});
+$("workspace-close").onclick = () => $("workspace-details").close();
+$("workspace-include-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const path = $("workspace-include-path").value.trim();
+  if (path && (await changeWorkspace("/include", { path, note: $("workspace-include-note").value }))) $("workspace-include-form").reset();
+};
+$("workspace-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const saved = await changeWorkspace("", { name: $("workspace-name").value, about: $("workspace-about").value, local_only: $("workspace-local").checked }, true);
+  if (saved) $("workspace-details").close();
+};
+$("workspace-remove").onclick = async () => {
+  if (!confirm("Remove this project? Its folder and files stay where they are, and its conversations are kept outside any project.")) return;
+  try {
+    await api("/api/workspaces/" + detailed, { method: "DELETE" });
+  } catch (error) {
+    $("workspace-problem").textContent = error.message;
+    $("workspace-details").scrollTop = 0;
+    return;
+  }
+  $("workspace-details").close();
+  await refreshList();
+  if (!current) startingIn();
+};
+
 const WELCOME = "Start a conversation. Everything is stored on this computer.";
 function newConversation(coding) {
   follower?.abort();
@@ -380,11 +575,12 @@ function newConversation(coding) {
   setRunning(false);
   showCodeSetup(codingNext ? { project, folders: [] } : null);
   $("changes-open").hidden = true;
-  clearTranscript(
-    codingNext
-      ? "Choose the project folder above, then describe the work to do. You are asked before a file is changed or a command is run, unless your rules already allow it."
-      : WELCOME,
-  );
+  setHere(codingNext ? null : openWorkspace, !codingNext);
+  if (codingNext) {
+    clearTranscript(
+      "Choose the code folder above, then describe the work to do. You are asked before a file is changed or a command is run, unless your rules already allow it.",
+    );
+  } else startingIn();
   document.body.classList.remove("menu-open");
   refreshList();
   $("input").focus();
@@ -407,6 +603,8 @@ async function openConversation(id) {
   }
   setCurrent(id);
   codingNext = false;
+  if (openWorkspace && conversation.workspace !== openWorkspace) openWorkspace = null; // so that the list shows it
+  setHere(conversation.workspace, conversation.movable);
   showIdentity(conversation);
   clearTranscript();
   showCodeSetup(conversation.project ? conversation : null);
@@ -426,6 +624,30 @@ async function openConversation(id) {
   $("transcript").scrollTop = $("transcript").scrollHeight;
   if (conversation.running) follow(id);
 }
+let renaming = null; // id of the conversation the dialog is about
+function renameConversation(c) {
+  renaming = c.id;
+  $("rename-title").value = c.title || "";
+  $("rename-problem").textContent = "";
+  $("rename").showModal();
+  $("rename-title").select();
+}
+$("rename-open").onclick = () => {
+  const c = conversations.find((x) => x.id === current);
+  if (c) renameConversation(c);
+};
+$("rename-close").onclick = () => $("rename").close();
+$("rename-form").onsubmit = async (event) => {
+  event.preventDefault();
+  try {
+    await post(`/api/conversations/${renaming}/title`, { title: $("rename-title").value });
+  } catch (error) {
+    $("rename-problem").textContent = error.message;
+    return;
+  }
+  $("rename").close();
+  refreshList();
+};
 async function deleteConversation(c) {
   if (!confirm(`Permanently delete "${c.title || "(untitled)"}"?`)) return;
   try {
@@ -512,7 +734,7 @@ async function offerFolders(input) {
     }),
   );
 }
-for (const id of ["code-project", "code-folder"]) {
+for (const id of ["code-project", "code-folder", "workspace-create-folder", "workspace-include-path"]) {
   $(id).addEventListener("input", () => offerFolders($(id)).catch(() => {}));
   $(id).addEventListener("focus", () => offerFolders($(id)).catch(() => {}));
 }
@@ -569,6 +791,7 @@ async function chooseTarget(userBlock) {
 // ---- provider and model ----
 
 function showPolicy() {
+  drawAttached(); // it says where a file will go
   const p = providers.find((x) => x.name === $("provider").value);
   const line = $("policy");
   line.replaceChildren();
@@ -780,6 +1003,7 @@ async function openResearch(id) {
   follower = null;
   setRunning(false);
   setCurrent(null);
+  setHere(null, false);
   researchShown = id;
   researchDrawn = "";
   showResearchView(true);
@@ -1150,11 +1374,81 @@ new ResizeObserver(() => {
   }
 }).observe($("input"));
 
+// ---- files to go with the next message ----
+// A browser gives a page the contents of a chosen file, not its place on the
+// disk. They go to private-ai on this computer, which keeps the text.
+
+let maxAttachment = 0; // bytes, as the server allows
+// {name, id once the server has it, problem if it could not be read}. In a project a file is put in its folder:
+// {name, workspace, saved: the name it got there, unreadable: why the assistant cannot read it}.
+let attached = [];
+
+function drawAttached() {
+  const list = $("attached-list");
+  list.replaceChildren();
+  for (const file of attached) {
+    const where = file.saved && workspaceOf(file.workspace);
+    const state = where ? ` (kept in ${where.name}${file.unreadable ? "; the assistant cannot read this one" : ""})` : file.id ? "" : " (reading…)";
+    const item = el("li", file.problem ? "problem" : "", file.problem || (file.saved || file.name) + state);
+    if (file.unreadable) item.title = file.unreadable;
+    const remove = el("button", "", "×");
+    remove.type = "button";
+    remove.title = file.saved ? "Do not mention this file; it stays in the project" : "Take this file off";
+    remove.setAttribute("aria-label", remove.title + ": " + file.name);
+    remove.onclick = () => {
+      attached = attached.filter((f) => f !== file);
+      if (file.id) api("/api/attachments/" + file.id, { method: "DELETE" }).catch(() => {});
+      drawAttached();
+    };
+    item.append(remove);
+    list.append(item);
+  }
+  $("attached").hidden = !attached.length;
+  const p = providers.find((x) => x.name === $("provider").value);
+  $("attached-note").textContent = !attached.some((f) => !f.problem)
+    ? ""
+    : p && p.local
+      ? "The assistant can read this in this conversation. It stays on this computer (local model)."
+      : `The assistant can read this in this conversation. What it reads is sent to ${p ? p.name : "the provider"} (cloud).`;
+  drawStatus();
+}
+async function attachFile(chosen) {
+  const file = here ? { name: chosen.name, workspace: here } : { name: chosen.name };
+  attached.push(file);
+  drawAttached();
+  try {
+    if (chosen.size > maxAttachment) throw new Error(`${chosen.name} is too big: the most is ${Math.floor(maxAttachment / 1e6)} MB.`);
+    const kept = await api((file.workspace ? `/api/workspaces/${file.workspace}/files` : "/api/attachments") + "?name=" + encodeURIComponent(chosen.name), {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: chosen,
+    });
+    if (attached.includes(file)) Object.assign(file, kept);
+    else if (kept.id) api("/api/attachments/" + kept.id, { method: "DELETE" }).catch(() => {}); // taken off while it was being read
+  } catch (error) {
+    file.problem = error.message;
+  }
+  drawAttached();
+}
+$("attach").onclick = () => $("attach-files").click();
+$("attach-files").onchange = () => {
+  for (const chosen of $("attach-files").files) attachFile(chosen);
+  $("attach-files").value = ""; // so that the same file can be chosen again
+  $("input").focus();
+};
+
 // ---- sending ----
 
 async function send() {
   const text = $("input").value.trim();
-  if (!text || running) return;
+  if (running || attached.some((f) => !f.id && !f.saved && !f.problem)) return; // a file is still being read
+  const files = attached.filter((f) => f.id || f.saved);
+  if (!text && !files.length) return;
+  const handed = files.filter((f) => f.id);
+  const added = files.filter((f) => f.saved).map((f) => f.saved);
+  const shown = [text, added.length ? `[Added to the project: ${added.join(", ")}]` : "", handed.length ? `[Attached: ${handed.map((f) => f.name).join(", ")}]` : ""]
+    .filter(Boolean)
+    .join("\n\n");
   setRunning(true);
   try {
     const result = await post("/api/chat", {
@@ -1165,8 +1459,11 @@ async function send() {
       provider: $("provider").value,
       model: $("model").value || null,
       text,
+      attachments: handed.map((f) => f.id),
+      workspace: current || codingNext ? null : here,
+      added,
     });
-    if (!current) showIdentity({ title: text.slice(0, 60) });
+    if (!current) showIdentity({ title: shown.slice(0, 60) });
     setCurrent(result.conversation_id);
     if (codingNext) {
       // The task has begun: from here its project is fixed, as the server recorded it.
@@ -1180,11 +1477,12 @@ async function send() {
     return;
   }
   $("input").value = "";
+  attached = attached.filter((f) => !f.problem && !files.includes(f)); // one chosen meanwhile stays
   fitInput();
-  drawStatus();
+  drawAttached();
   closeThinking();
   lastBlock = null;
-  addBlock("user", text);
+  addBlock("user", shown);
   lastBlock = null;
   $("transcript").scrollTop = $("transcript").scrollHeight;
   follow(current);

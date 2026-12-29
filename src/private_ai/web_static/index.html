@@ -18,6 +18,12 @@
   </section>
   <button id="new" type="button">New conversation</button>
   <button id="new-code" type="button">New coding task</button>
+  <section id="workspaces">
+    <h2>Projects <button id="workspace-new" type="button" class="quiet" title="New project" aria-label="New project">+</button></h2>
+    <p id="workspaces-problem" class="hint problem" hidden></p>
+    <ul id="workspace-list" class="items"></ul>
+  </section>
+  <h2 id="conversations-heading">Conversations</h2>
   <ul id="conversations" class="items"></ul>
   <button id="research-open" type="button">New research</button>
   <ul id="research-list" class="items"></ul>
@@ -39,9 +45,12 @@
     <p id="search-policy"></p>
   </header>
   <div id="title-bar"><span id="title-emoji"></span><h1 id="title"></h1>
+    <label id="workspace-row">Project <select id="workspace"></select></label>
+    <button id="workspace-open" type="button" class="quiet" hidden>Files and details</button>
+    <button id="rename-open" type="button" class="quiet" title="Rename this conversation" hidden>Rename</button>
     <button id="changes-open" type="button" class="quiet" hidden>File changes</button></div>
   <section id="code-setup" hidden>
-    <label for="code-project">Project folder</label>
+    <label for="code-project">Code folder</label>
     <input id="code-project" list="folder-options" autocomplete="off" spellcheck="false">
     <span>May also read</span>
     <div>
@@ -63,6 +72,13 @@
   </section>
   <form id="composer">
     <p id="status" role="status"><span id="status-dot"></span><span id="status-text">Idle</span></p>
+    <div id="attached" hidden>
+      <ul id="attached-list"></ul>
+      <p id="attached-note" class="hint"></p>
+    </div>
+    <button id="attach" type="button" title="Attach a document, spreadsheet or other file on this computer"
+      aria-label="Attach a file">&#128206;</button>
+    <input id="attach-files" type="file" multiple hidden>
     <textarea id="input" rows="2" placeholder="Message (Enter to send, Shift+Enter for a new line)"></textarea>
     <button id="send" type="submit">Send</button>
     <button id="stop" type="button" hidden>Stop</button>
@@ -127,6 +143,61 @@
   </form>
   <p class="hint" id="research-allows"></p>
   <button id="research-close" type="button">Cancel</button>
+</dialog>
+<dialog id="workspace-create">
+  <h2>New project</h2>
+  <p class="hint">Conversations in a project share its files. A folder is made for it on this computer, and what you
+    attach in the project is kept there.</p>
+  <form id="workspace-create-form">
+    <label>Name <input id="workspace-create-name" maxlength="100" autocomplete="off" placeholder="Finances"></label>
+    <details>
+      <summary>Use a folder I already have</summary>
+      <input id="workspace-create-folder" list="folder-options" autocomplete="off" spellcheck="false"
+        placeholder="Its whole path, starting with / or ~" aria-label="Existing folder">
+    </details>
+    <label class="check"><input id="workspace-create-local" type="checkbox"> Local models only: never send anything
+      from this project to a cloud provider</label>
+    <p class="hint">Without that, the assistant may read any file in the project without asking, and what it reads
+      goes to the provider in use.</p>
+    <p class="hint problem" id="workspace-create-problem"></p>
+    <button type="submit">Create</button>
+    <button id="workspace-create-close" type="button">Cancel</button>
+  </form>
+</dialog>
+<dialog id="workspace-details">
+  <h2 id="workspace-heading"></h2>
+  <p class="hint" id="workspace-folder"></p>
+  <p class="hint problem" id="workspace-problem"></p>
+  <h3>Files in the project</h3>
+  <ul id="workspace-files"></ul>
+  <h3>Also part of the project</h3>
+  <p class="hint">Files and folders kept elsewhere. They stay where they are.</p>
+  <ul id="workspace-include"></ul>
+  <form id="workspace-include-form">
+    <input id="workspace-include-path" list="folder-options" autocomplete="off" spellcheck="false"
+      placeholder="Whole path of a folder or file" aria-label="Path to add">
+    <input id="workspace-include-note" autocomplete="off" placeholder="What it is (optional)" aria-label="What it is">
+    <button type="submit">Add</button>
+  </form>
+  <form id="workspace-form">
+    <label>Name <input id="workspace-name" maxlength="100" autocomplete="off"></label>
+    <label>What every conversation in it should know
+      <textarea id="workspace-about" rows="4" maxlength="8000"></textarea></label>
+    <label class="check"><input id="workspace-local" type="checkbox"> Local models only: never send anything from this
+      project to a cloud provider</label>
+    <button type="submit">Save</button>
+    <button id="workspace-remove" type="button">Remove project</button>
+    <button id="workspace-close" type="button">Close</button>
+  </form>
+</dialog>
+<dialog id="rename">
+  <h2>Rename this conversation</h2>
+  <form id="rename-form">
+    <input id="rename-title" maxlength="100" autocomplete="off" aria-label="Name">
+    <button type="submit">Save</button>
+  </form>
+  <p class="hint problem" id="rename-problem"></p>
+  <button id="rename-close" type="button">Cancel</button>
 </dialog>
 <dialog id="move">
   <h2>Move this exchange to&hellip;</h2>

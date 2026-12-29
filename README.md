@@ -96,6 +96,10 @@ done in the page itself and never treats what the model wrote as HTML.
 Pressing Ctrl-C stops all of it. A reply that was not finished is lost.
 Research keeps what it had gathered, and is shown as stopped or interrupted.
 
+To give a conversation a name of your own, use the pencil beside it in the side
+panel, or Rename above the transcript. A name you gave is never replaced by
+the model's.
+
 After the first reply, the model gives each conversation a short title, an
 emoji and a colour, so conversations are easy to tell apart. Long conversations
 keep working: once one passes a size limit (`context_tokens`, per provider,
@@ -714,6 +718,81 @@ contents of a new file, or the lines that change in an existing one.
 These lists cover well-known locations and cannot be complete. Read the path
 in every question.
 
+### Attaching a file
+
+In the web page, the paperclip beside the message box opens your computer's own
+file chooser. Pick one or more files, ask your question, and the assistant can
+read them in that conversation. It reads Word, Excel, PowerPoint, OpenDocument,
+PDF and any plain text, up to 30 MB each.
+
+* **It is not uploaded anywhere.** The page hands the file to private_ai on
+  this computer, which keeps its text (not the file) in
+  `~/.local/share/private_ai/attachments/`. With a cloud provider, what the
+  assistant reads of it is then sent there, as with any file; the page says so
+  beside the file before you send it, and you are not asked again.
+* **It is the file as it was when you attached it.** After changing it, attach
+  it again. The assistant cannot change your copy.
+* **Only text is taken**: no pictures, charts or layout, so a photo or a scan
+  is refused. A spreadsheet formula is seen as its last result.
+* A document may be other people's writing, so once one has been read the same
+  care is taken as after mail: you are asked before anything is remembered,
+  scheduled or searched for.
+* The text is deleted with the conversation. A file chosen but never sent is
+  removed after a day, when private_ai next starts.
+
+PDF files are read with what macOS has built in, or on Linux with `pdftotext`
+(the `poppler-utils` package). Files from Pages, Numbers and Keynote, and
+Office files from before 2007, have to be exported or saved in a newer format first.
+
+### Projects
+
+A project, such as "Finances", is a folder that several conversations share.
+In the web page, press + beside Projects and give it a name. Its conversations
+are then listed together, and each can read everything in the folder.
+
+* The folder is made in `~/Private AI/` (`$PRIVATE_AI_PROJECTS` names another
+  place), or you can use one you have. Documents was avoided because a Mac may
+  copy it to iCloud.
+* A file you attach in the project is saved in its folder, whole, and never
+  over another of the same name. Files put there any other way count too.
+* Files in the project are read without a question, and what is read goes to
+  the provider in use. Changing one asks. The assistant can write text files
+  such as notes and .csv, not Word or Excel files.
+* "Project" above a conversation moves it into a project or out of one.
+* Removing a project leaves its folder and its conversations. Deleting a
+  conversation leaves the project's files.
+
+In the folder is `private_ai_project.json`, which every conversation in the
+project is told about, as it is at that moment:
+
+    {
+      "name": "Finances",
+      "about": "Our household accounts. The tax year starts in April.",
+      "include": [
+        {"path": "/home/me/Documents/Taxes", "note": "old tax returns"},
+        "/home/me/Desktop/mortgage.pdf"
+      ],
+      "local_only": false,
+      "accountant": "Ann, ann@example.com"
+    }
+
+`include` lists files and folders kept elsewhere that belong to the project.
+You can add any other keys; they are passed to the model as they are. Edit the
+file by hand, under "Files and details" on the page, or by telling the
+assistant, which asks you before every change to it.
+
+**The file cannot give permission by itself**, since the assistant can propose
+changes to it and a folder may come from someone else. A place added on the
+page may be read at once. One that got into the file another way is marked ⚠
+on the page, and reading it asks until you allow it there.
+
+**Local models only** keeps a project from cloud providers. Its conversations
+are not sent to one, and a conversation elsewhere that uses one cannot open its
+files or the saved conversations, or find what was said in it. What is said
+there cannot be moved out, and the assistant asks before remembering anything
+from it. The file can turn this on; only the page can turn it off. It does not
+reach commands you let a coding task run, or what you paste elsewhere yourself.
+
 ### Secrets
 
 What looks like a password, key or token is withheld from the model. Text on
@@ -795,7 +874,7 @@ appears once something has been changed.
 
 In the terminal the project is the git repository around the current folder,
 or the folder itself if there is none. In the web page, "New coding task"
-asks for the project folder: it starts as the one `private-ai web` was started
+asks for the code folder: it starts as the one `private-ai web` was started
 in, and you can type any other, with folders you have used before offered as
 you type. A task stays with the project it was started in.
 

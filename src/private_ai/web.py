@@ -23,6 +23,15 @@ browser. It is shut until the user asks for a key with `private-ai extension`.
 * A web site's page cannot use it, key or no key: only a request from a
   browser extension, or from no page at all, is answered.
 
+A file is attached to a message by choosing it in the page. A browser does not
+tell a page where a file is, only what is in it, so the page hands the contents
+over, to this program on the same machine. The text is taken out of them (see
+documents.py) and kept for the conversation; the file itself is not copied. It
+reaches a model only when the message is sent and the model reads it.
+
+In a project (see workspaces.py) a chosen file is put in the project's folder
+instead, whole, for every conversation there to read.
+
 Work goes on in the background for as long as the server runs:
 
 * A reply keeps being generated if the browser tab goes away, and is saved
@@ -51,13 +60,14 @@ from urllib.parse import parse_qs, urlsplit
 
 from datetime import datetime
 
-from private_ai import assessment, assessor, changes, google, research, sandbox, schedule, search
+from private_ai import assessment, assessor, changes, documents, google, redact, research, sandbox, schedule, search
 from private_ai.approvals import chosen_folder, find_project
-from private_ai.agent import Agent, pick_model, ready
+from private_ai.agent import Agent, pick_model, ready, with_attached
 from private_ai.client import ProviderError, local_models, retention_line
 from private_ai.providers import Provider
 from private_ai.store import Store
 from private_ai.tools import Stopped
+from private_ai.workspaces import WorkspaceError
 
 STATIC = Path(__file__).with_name("web_static")
 STATIC_TYPES = {"index.html": "text/html", "app.js": "text/javascript", "markdown.js": "text/javascript", "app.css": "text/css"}
@@ -66,6 +76,9 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
 MAX_BODY = 1_000_000
 MAX_CAPTURE_BODY = 2_000_000
 MAX_CAPTURE_CHARS = 400_000  # of one page sent from the user's browser
+MAX_ATTACHMENT = 30_000_000  # bytes of one file attached to a message
+MAX_ATTACHMENTS = 20  # to one message
+MAX_TITLE = 100
 EXTENSION_ORIGINS = ("chrome-extension://", "moz-extension://")
 MAX_FOLDERS = 20  # a coding task may read besides its project
 MAX_FOLDER_OPTIONS = 40  # offered to complete a folder being typed
@@ -91,6 +104,7 @@ class Turn:
         self.user_text = user_text
         self.start_len = start_len  # messages in the conversation before this turn
         self.detached_timeout = detached_timeout  # seconds it may run with no page watching; 0 for no limit
+        self.attached: list[dict] = []  # files that came with the message
         self.events: list[dict] = []
         self.changed = threading.Condition()
         self.done = False
@@ -170,7 +184,7 @@ class WebUI:
                 break
         answer = self.turn.questions.pop(question_id)["answer"]
         self.turn.emit(type="answered", id=question_id, answer=answer)
-        self.status(before)
+        self.status(before or "starting")  # a question can come before anything else has been reported
         return answer
 
 
@@ -219,6 +233,7 @@ class App:
         self.providers = providers
         self.default_provider = default_provider
         self.store = store
+        self.store.sweep_attachments()
         self.detached_timeout = detached_timeout
         self.lock = threading.Lock()
         self.agents: dict[str, Agent] = {}  # kept so session approvals last while the server runs
@@ -271,7 +286,16 @@ class App:
         return turn if turn and not turn.done else None
 
     def state(self) -> dict:
+        try:
+            listed, problem = self.store.workspaces.list(), ""
+        except WorkspaceError as e:
+            listed, problem = [], str(e)
         return {
+            "workspaces": [
+                {**{k: w[k] for k in ("id", "name", "local_only", "folder")}, "asks": bool(w["problem"]) or any(not i["approved"] for i in w["include"])}
+                for w in listed
+            ],
+            "workspaces_problem": problem,
             "default_provider": self.default_provider,
             "providers": [
                 {
@@ -289,6 +313,7 @@ class App:
             "project": str(find_project()),  # where a new coding task works unless another folder is chosen
             "projects": self._projects(),
             "trust": self.trust,
+            "max_attachment": MAX_ATTACHMENT,
             "sandbox": sandbox.status(),
             "conversations": self._conversation_list(),
         }
@@ -609,7 +634,10 @@ class App:
         known = {c["id"] for c in saved}
         # A new conversation is not on disk until its first reply is complete.
         unsaved = [
-            {"id": cid, "title": " ".join(turn.user_text.split())[:60], "updated": time.time()}
+            {
+                "id": cid, "title": " ".join(turn.user_text.split())[:60], "updated": time.time(),
+                "workspace": self.agents[cid].conversation.get("workspace"),
+            }
             for cid, turn in list(self.turns.items())
             if not turn.done and cid not in known
         ]
@@ -621,6 +649,7 @@ class App:
                 "emoji": c.get("emoji"),
                 "color": c.get("color"),
                 "coding": c.get("mode") == "code",
+                "workspace": c.get("workspace"),
             }
             for c in saved
         ]
@@ -709,6 +738,8 @@ class App:
             "model": conv.get("model"),
             "project": conv.get("project") if conv.get("mode") == "code" else None,
             "folders": conv.get("folders", []) if conv.get("mode") == "code" else [],
+            "workspace": conv.get("workspace"),
+            "movable": not conv.get("mode"),  # into or out of a project
             "free_commands": self.free_commands(conv["id"]),
             "changes": len({entry["path"] for entry in self.store.load_changes(conv["id"])}),
             "blocks": _display(messages, conv.get("summary_upto", 0)),
@@ -725,11 +756,23 @@ class App:
         coding: bool = False,
         project: str | None = None,
         folders: list | None = None,
+        attachments: list | None = None,
+        workspace: str | None = None,
+        added: list | None = None,
     ) -> str:
-        """project and folders count only when this starts a coding task: the
+        """attachments: ids of files handed over with attach(), to go with this message.
+        workspace: the project a new conversation is in. added: names of files
+        just put in the project's folder, which the message is to mention.
+        project and folders count only when this starts a coding task: the
         folder it works in (else the one the server was started in) and the
         folders it may also read."""
-        if not text.strip():
+        attached = self._attached(attachments or [])
+        if not isinstance(added or [], list) or len(added or []) > MAX_ATTACHMENTS:
+            raise ApiError(400, f"at most {MAX_ATTACHMENTS} files can go with one message")
+        if added:
+            names = ", ".join(" ".join(str(name).split())[:200] for name in added)
+            text = f"{text.strip()}\n\n[Added to the project: {names}]".strip()
+        if not text.strip() and not attached:
             raise ApiError(400, "empty message")
         chosen: tuple[Path | None, tuple[Path, ...]] = (None, ())
         if coding and not conversation_id:
@@ -752,6 +795,9 @@ class App:
                     conversation = self.store.load(conversation_id)  # fresh, in case the terminal added to it
                 except (OSError, ValueError):
                     raise ApiError(404, "no such conversation") from None
+            elif workspace and not coding:
+                conversation = {**self.store.new_conversation(), "workspace": workspace}
+            self._check_workspace(conversation, provider, new=not conversation_id)
             agent = self.agents.get(conversation_id) if conversation_id else None
             if agent is None or agent.provider.name != provider.name:
                 # A new provider starts with no session approvals: what was approved
@@ -763,7 +809,8 @@ class App:
             else:
                 agent.conversation, agent.model = conversation, model
             conversation_id = agent.conversation["id"]
-            turn = Turn(text, len(agent.conversation["messages"]), self.detached_timeout)
+            turn = Turn(with_attached(text, attached), len(agent.conversation["messages"]), self.detached_timeout)
+            turn.attached = attached
             agent.ui = agent.toolbox.ui = self.ui_class(turn)
             agent.toolbox.stopped = turn.abandoned
             agent.toolbox.research_in_background = lambda topic: self.research_start(topic, provider.name, model)
@@ -774,6 +821,71 @@ class App:
         threading.Thread(target=self._run, args=(agent, turn, text), daemon=True).start()
         return conversation_id
 
+    def _check_workspace(self, conversation: dict | None, provider: Provider, new: bool) -> None:
+        """Said here, before the message leaves the box it was typed in. The agent checks again."""
+        wanted = (conversation or {}).get("workspace")
+        try:
+            workspace = self.store.workspaces.get(wanted)
+        except WorkspaceError as e:
+            raise ApiError(400, str(e)) from None
+        if new and wanted and workspace is None:
+            raise ApiError(400, "that project is no longer there")
+        if workspace and workspace["local_only"] and not provider.is_local:
+            raise ApiError(400, f"Not sent. {workspace['name']} is for local models only: choose a local provider above, or change that in the project.")
+
+    # ---- projects ----
+
+    def workspace(self, workspace_id: str, action: str = "", body: dict | None = None) -> dict:
+        """One project as the page shows it; with an action, after doing that."""
+        store, body = self.store.workspaces, body or {}
+        text = lambda key: str(body[key]) if body.get(key) is not None else None  # noqa: E731
+        try:
+            if action == "create":
+                found = store.create(text("name") or "", text("folder") or "", body.get("local_only") is True)
+            elif action == "update":
+                only = body.get("local_only")
+                found = store.update(workspace_id, text("name"), text("about"), only if isinstance(only, bool) else None)
+            elif action == "include":
+                found = store.include(workspace_id, text("path") or "", text("note") or "")
+            elif action == "exclude":
+                found = store.exclude(workspace_id, text("path") or "")
+            elif action == "remove":
+                store.remove(workspace_id)
+                return {}
+            else:
+                found = store.get(workspace_id)
+        except (WorkspaceError, OSError) as e:
+            raise ApiError(400, str(e)) from None
+        if found is None:
+            raise ApiError(404, "no such project")
+        return {**found, "files": store.files(found)}
+
+    def add_file(self, workspace_id: str, name: str, data: bytes) -> dict:
+        """Put a file the user chose into the project's folder. Any file can be
+        kept there; the page is told if this is one the assistant cannot read."""
+        try:
+            saved = self.store.workspaces.save_upload(workspace_id, name, data)
+        except (WorkspaceError, OSError) as e:
+            raise ApiError(400, str(e)) from None
+        try:
+            documents.text_of(saved, data)
+        except documents.DocumentError as e:
+            return {"saved": saved, "unreadable": str(e)}
+        return {"saved": saved}
+
+    def set_workspace(self, conversation_id: str, workspace_id: str | None) -> dict:
+        with self.lock:
+            if self._running(conversation_id):
+                raise ApiError(409, "wait until this conversation has finished answering")
+            try:
+                conversation = self.store.set_workspace(conversation_id, workspace_id)
+            except OSError:
+                raise ApiError(404, "no such conversation") from None
+            except ValueError as e:
+                raise ApiError(400, str(e)) from None
+            self.agents.pop(conversation_id, None)  # what was approved for the session was approved elsewhere
+        return {"workspace": conversation["workspace"]}
+
     def new_agent(self, provider: Provider, model: str, conversation: dict | None, coding: bool, *chosen) -> Agent:
         return Agent(provider, model, self.store, None, conversation, coding, self.trust, *chosen)
 
@@ -782,7 +894,7 @@ class App:
 
     def _run(self, agent: Agent, turn: Turn, text: str) -> None:
         try:
-            agent.send(text)
+            agent.send(text, turn.attached)
         except Stopped:
             saved = "What was done so far is saved." if agent.partial else "This exchange was not saved."
             turn.emit(type="error", text=f"Stopped. {saved}")
@@ -824,6 +936,46 @@ class App:
                 self.agents.pop(conversation_id, None)
                 self.turns.pop(conversation_id, None)
         return {"target_id": target["id"], "source_deleted": emptied}
+
+    def rename(self, conversation_id: str, title: str) -> dict:
+        title = redact.Redactor().scrub(" ".join(title.split())[:MAX_TITLE])[0]
+        if not title:
+            raise ApiError(400, "a conversation needs a name")
+        with self.lock:
+            if self._running(conversation_id):
+                raise ApiError(409, "wait until this conversation has finished answering")
+            try:
+                return {"title": self.store.rename(conversation_id, title)["title"]}
+            except (OSError, ValueError):
+                raise ApiError(404, "no such conversation") from None
+
+    # ---- files attached to a message ----
+
+    def attach(self, name: str, data: bytes) -> dict:
+        """Take the text out of a file the user chose, and keep it until the message it is for is sent."""
+        name = " ".join(re.split(r"[/\\]", name)[-1].split())[-150:] or "file"
+        try:
+            text = documents.text_of(name, data)
+        except documents.DocumentError as e:
+            raise ApiError(400, str(e)) from None
+        return self.store.save_attachment(name, text)
+
+    def detach(self, attachment_id: str) -> None:
+        """The user took a file off again before sending it."""
+        if self.store.attachment_used(attachment_id):
+            raise ApiError(409, "that file is part of a conversation")
+        try:
+            self.store.delete_attachment(attachment_id)
+        except OSError:
+            raise ApiError(404, "no such file") from None
+
+    def _attached(self, ids: list) -> list[dict]:
+        if not isinstance(ids, list) or len(ids) > MAX_ATTACHMENTS:
+            raise ApiError(400, f"at most {MAX_ATTACHMENTS} files can go with one message")
+        found = [self.store.load_attachment(str(i)) for i in dict.fromkeys(map(str, ids))]
+        if None in found:
+            raise ApiError(400, "an attached file is no longer here; take it off and attach it again")
+        return [{k: a[k] for k in ("id", "name", "chars")} for a in found]
 
     def delete(self, conversation_id: str) -> None:
         with self.lock:
@@ -888,12 +1040,15 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, data, status: int = 200) -> None:
         self._send(status, json.dumps(data).encode(), "application/json")
 
-    def _body(self, limit: int = MAX_BODY) -> dict:
+    def _bytes(self, limit: int) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
-        if length > limit:
+        if not 0 <= length <= limit:
             raise ApiError(413, "request too large")
+        return self.rfile.read(length)
+
+    def _body(self, limit: int = MAX_BODY) -> dict:
         try:
-            data = json.loads(self.rfile.read(length) or b"{}")
+            data = json.loads(self._bytes(limit) or b"{}")
         except ValueError:
             raise ApiError(400, "body is not JSON") from None
         if not isinstance(data, dict):
@@ -974,7 +1129,9 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self, method: str, path: str, query: dict) -> None:
         app = self.app
         static = "index.html" if path == "/" else path.lstrip("/")
-        conv = re.fullmatch(r"/api/conversations/([\w-]+)(/events|/answer|/stop|/move|/folders|/commands|/changes|/undo)?", path)
+        conv = re.fullmatch(r"/api/conversations/([\w-]+)(/events|/answer|/stop|/move|/folders|/commands|/changes|/undo|/title|/workspace)?", path)
+        space = re.fullmatch(r"/api/workspaces/([0-9a-f]+)(/include|/exclude|/files)?", path)
+        attached = re.fullmatch(r"/api/attachments/([0-9a-f]+)", path)
         job = re.fullmatch(r"/api/research/([\w-]+)(/stop)?", path)
 
         if method == "GET" and static in STATIC_TYPES:
@@ -1040,8 +1197,30 @@ class Handler(BaseHTTPRequestHandler):
                 body.get("coding") is True,
                 str(body["project"]) if body.get("project") else None,
                 body.get("folders"),
+                body.get("attachments"),
+                str(body["workspace"]) if body.get("workspace") else None,
+                body.get("added"),
             )
             self._json({"conversation_id": conversation_id})
+        elif method == "POST" and path == "/api/attachments":
+            self._json(app.attach(query.get("name", [""])[0], self._bytes(MAX_ATTACHMENT)))
+        elif attached and method == "DELETE":
+            app.detach(attached[1])
+            self._json({})
+        elif method == "POST" and path == "/api/workspaces":
+            self._json(app.workspace("", "create", self._body()))
+        elif space and method == "POST" and space[2] == "/files":
+            self._json(app.add_file(space[1], query.get("name", [""])[0], self._bytes(MAX_ATTACHMENT)))
+        elif space and method == "POST":
+            self._json(app.workspace(space[1], (space[2] or "/update")[1:], self._body()))
+        elif space and method == "GET" and space[2] is None:
+            self._json(app.workspace(space[1]))
+        elif space and method == "DELETE" and space[2] is None:
+            self._json(app.workspace(space[1], "remove"))
+        elif conv and method == "POST" and conv[2] == "/workspace":
+            self._json(app.set_workspace(conv[1], str(self._body().get("workspace") or "") or None))
+        elif conv and method == "POST" and conv[2] == "/title":
+            self._json(app.rename(conv[1], str(self._body().get("title", ""))))
         elif conv and method == "GET" and conv[2] is None:
             self._json(app.conversation(conv[1]))
         elif conv and method == "DELETE" and conv[2] is None:

@@ -163,7 +163,8 @@ for no; the question lists the wider answers.
 
 `web` prints a link to open. The page is served only to this machine and loads
 nothing from the internet. In the page you can pick the provider and model,
-start research, and see your schedule.
+start research, see your schedule, and attach a document or spreadsheet with the
+paperclip. Under Projects, conversations on one subject can share a folder of files.
 
 ## 8. More to explore
 

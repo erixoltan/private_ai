@@ -379,6 +379,21 @@ class WebTest(unittest.TestCase):
         self.wait_for(lambda: self.app.turns[plain].done)
         self.assertEqual(self.get_json(f"/api/conversations/{plain}/commands", method="POST", body={"free": True})[0], 400)
 
+    def test_the_question_about_switching_provider_leaves_a_status_to_show(self):
+        # It is asked before anything else is reported; an empty status after it once broke the page.
+        FakeModel.script = ["hello"]
+        cid = self.chat("hi")
+        self.events(cid)
+        self.app.providers["cloud"] = Provider(name="cloud", base_url="https://example.invalid/v1", api_key="k", model="m")
+        body = {"conversation_id": cid, "provider": "cloud", "model": "m", "text": "go on"}
+        self.assertEqual(self.get_json("/api/chat", method="POST", body=body)[0], 200)
+        turn = self.app.turns[cid]
+        self.wait_for(lambda: turn.questions)
+        answer = {"id": next(iter(turn.questions)), "answer": "n"}
+        self.get_json(f"/api/conversations/{cid}/answer", method="POST", body=answer)
+        self.wait_for(lambda: turn.done)
+        self.assertEqual([e["text"] for e in turn.events if e["type"] == "status"], ["waiting for your answer", "starting"])
+
     def test_provider_error_is_reported_and_nothing_saved(self):
         FakeModel.script = [500]
         cid = self.chat("hi")
@@ -422,6 +437,110 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.request(f"/api/conversations/{cid}", method="DELETE")[0], 200)
         self.assertEqual(self.get_json(f"/api/conversations/{cid}")[0], 404)
         self.assertEqual(self.store.list(), [])
+
+    def test_rename_conversation(self):
+        FakeModel.script = ["hello"]
+        cid = self.chat("hi")
+        self.events(cid)
+        path = f"/api/conversations/{cid}/title"
+        self.assertEqual(self.get_json(path, method="POST", body={"title": "  My\n trip "}), (200, {"title": "My trip"}))
+        self.assertEqual(self.get_json("/api/state")[1]["conversations"][0]["title"], "My trip")
+        self.assertEqual(self.get_json(path, method="POST", body={"title": "  "})[0], 400)
+        self.assertEqual(self.get_json("/api/conversations/nothing/title", method="POST", body={"title": "x"})[0], 404)
+        self.app.turns[cid].done = False
+        self.assertEqual(self.get_json(path, method="POST", body={"title": "x"})[0], 409)
+        self.app.turns[cid].done = True
+        FakeModel.script = ["again"]
+        self.chat("more", cid)
+        self.events(cid)
+        self.assertEqual(self.store.load(cid)["title"], "My trip")
+
+    def attach(self, name, data, **headers):
+        request = urllib.request.Request(
+            f"{self.base}/api/attachments?name={urllib.parse.quote(name)}", data=data, method="POST",
+            headers={"Cookie": f"{COOKIE}={self.server.token}", "Content-Type": "application/octet-stream", **headers},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_a_file_is_attached_read_by_the_model_and_deleted_with_the_conversation(self):
+        status, kept = self.attach("C:\\docs\\bud\nget é.csv", b"paint,42\n")
+        self.assertEqual((status, kept["name"], kept["chars"]), (200, "bud get é.csv", 8))
+        FakeModel.script = [("read_attachment", {"id": kept["id"]}), "It is 42."]
+        body = {"provider": "fake", "model": "m", "text": "", "attachments": [kept["id"]]}
+        status, data = self.get_json("/api/chat", method="POST", body=body)
+        self.assertEqual(status, 200, data)
+        cid = data["conversation_id"]
+        self.events(cid)
+        first, second = FakeModel.requests[:2]
+        self.assertIn(f"- bud get é.csv (id {kept['id']}, 8 characters)", first["messages"][0]["content"])
+        self.assertEqual(first["messages"][1], {"role": "user", "content": "[Attached: bud get é.csv]"})
+        self.assertIn("paint,42", second["messages"][-1]["content"])
+        _, conv = self.get_json(f"/api/conversations/{cid}")
+        self.assertEqual(conv["blocks"][0]["text"], "[Attached: bud get é.csv]")
+        self.assertEqual(self.get_json(f"/api/attachments/{kept['id']}", method="DELETE")[0], 409)
+        self.get_json(f"/api/conversations/{cid}", method="DELETE")
+        self.assertIsNone(self.store.load_attachment(kept["id"]))
+
+    def test_a_project_from_the_page(self):
+        with unittest.mock.patch.dict("os.environ", PRIVATE_AI_PROJECTS=str(self.dir / "projects")):
+            status, made = self.get_json("/api/workspaces", method="POST", body={"name": "Finances"})
+        self.assertEqual(status, 200, made)
+        path = f"/api/workspaces/{made['id']}"
+        self.assertEqual(self.get_json("/api/workspaces", method="POST", body={"name": ""})[0], 400)
+
+        def upload(name, data):
+            request = urllib.request.Request(
+                f"{self.base}{path}/files?name={urllib.parse.quote(name)}", data=data, method="POST",
+                headers={"Cookie": f"{COOKIE}={self.server.token}"},
+            )
+            with urllib.request.urlopen(request, timeout=10) as resp:
+                return json.loads(resp.read())
+
+        self.assertEqual(upload("bank.csv", b"rent,900"), {"saved": "bank.csv"})
+        self.assertIn("picture", upload("a.png", b"x")["unreadable"])
+        FakeModel.script = [("read_file", {"path": "bank.csv"}), "It is 900."]
+        body = {"provider": "fake", "model": "m", "text": "rent?", "workspace": made["id"], "added": ["bank.csv"]}
+        status, data = self.get_json("/api/chat", method="POST", body=body)
+        self.assertEqual(status, 200, data)
+        cid = data["conversation_id"]
+        self.events(cid)
+        self.assertEqual(FakeModel.requests[0]["messages"][1]["content"], "rent?\n\n[Added to the project: bank.csv]")
+        self.assertIn("rent,900", FakeModel.requests[1]["messages"][-1]["content"])
+        self.assertEqual(self.get_json("/api/state")[1]["conversations"][0]["workspace"], made["id"])
+
+        elsewhere = self.dir / "more"
+        elsewhere.mkdir()
+        self.assertEqual(self.get_json(path + "/include", method="POST", body={"path": str(elsewhere)})[1]["include"][0]["path"], str(elsewhere))
+        self.assertEqual(self.get_json(path + "/exclude", method="POST", body={"path": str(elsewhere)})[1]["include"], [])
+        self.assertEqual(self.get_json(path)[1]["files"], ["a.png", "bank.csv"])
+        self.get_json(path, method="POST", body={"about": "Ours", "local_only": True})
+        self.app.providers["cloud"] = Provider(name="cloud", base_url="https://example.invalid/v1", api_key="k", model="m")
+        status, said = self.get_json("/api/chat", method="POST", body={**body, "provider": "cloud", "added": []})
+        self.assertEqual(status, 400)
+        self.assertIn("local models only", said["error"])
+        self.assertEqual(self.get_json(f"/api/conversations/{cid}/workspace", method="POST", body={"workspace": None})[0], 400)
+        self.assertEqual(self.get_json(path, method="DELETE")[0], 400)
+        self.get_json(path, method="POST", body={"local_only": False})
+        self.assertEqual(self.get_json(f"/api/conversations/{cid}/workspace", method="POST", body={"workspace": None})[1], {"workspace": None})
+        self.assertEqual(self.get_json(path, method="DELETE")[0], 200)
+        self.assertTrue((Path(made["folder"]) / "bank.csv").exists())
+        self.assertEqual(self.get_json("/api/chat", method="POST", body=body)[0], 400)
+
+    def test_attaching_what_cannot_be_used(self):
+        self.assertIn("picture", self.attach("a.png", b"x")[1]["error"])
+        self.assertEqual(self.attach("a.txt", b"x", Origin="https://evil.example")[0], 403)
+        self.assertEqual(self.attach("a.txt", b"x", Cookie="")[0], 403)
+        with unittest.mock.patch("private_ai.web.MAX_ATTACHMENT", 3):
+            self.assertEqual(self.attach("a.txt", b"four")[0], 413)
+        _, kept = self.attach("a.txt", b"x")
+        self.assertEqual(self.get_json(f"/api/attachments/{kept['id']}", method="DELETE")[0], 200)
+        body = {"provider": "fake", "model": "m", "text": "see", "attachments": [kept["id"]]}
+        self.assertEqual(self.get_json("/api/chat", method="POST", body=body)[0], 400)
 
     def test_memory_view_and_forget(self):
         self.store.remember("Likes tea.")

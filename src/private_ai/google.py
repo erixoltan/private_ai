@@ -35,6 +35,7 @@ import base64
 import hashlib
 import json
 import os
+import os
 import re
 import secrets
 import threading
@@ -85,7 +86,10 @@ def client_path() -> Path:
 
 
 def token_path() -> Path:
-    return config_path().parent / "google_token.json"
+    # Written again each time the sign-in is renewed, so a service that may not
+    # write to its config folder names another place for it.
+    named = os.environ.get("PRIVATE_AI_GOOGLE_TOKEN")
+    return Path(named) if named else config_path().parent / "google_token.json"
 
 
 def client() -> tuple[str, str]:
@@ -248,12 +252,26 @@ class _Landing(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def connect(show=print, open_browser=webbrowser.open, wait: float = SIGN_IN_SECONDS, on_url=None, cancelled=None) -> str:
+def _pasted(address: str, state: str) -> str:
+    """The code in the address the browser ended up at, pasted by the user."""
+    query = parse_qs(urlsplit(address.strip()).query)
+    if query.get("error"):
+        raise GoogleError(f"Google did not grant access: {query['error'][0]}")
+    if query.get("state") != [state] or not query.get("code"):
+        raise GoogleError("that is not the address this sign-in ends at; copy all of it from the browser's address bar, and try again")
+    return query["code"][0]
+
+
+def connect(
+    show=print, open_browser=webbrowser.open, wait: float = SIGN_IN_SECONDS, on_url=None, cancelled=None, paste=None
+) -> str:
     """Sign in with Google in the user's browser and keep the token. Returns the account's address.
 
     on_url is given the address of Google's page as soon as it is known, and
     cancelled is asked now and then whether to give up: for the web page,
-    which starts this in the background."""
+    which starts this in the background. paste is for a machine without a
+    browser: it is called to ask for the address that the browser on another
+    machine could not open at the end."""
     client_id, client_secret = client()
     server = HTTPServer(("127.0.0.1", 0), _Landing)
     server.state, server.code, server.problem = secrets.token_urlsafe(24), None, None
@@ -270,11 +288,21 @@ def connect(show=print, open_browser=webbrowser.open, wait: float = SIGN_IN_SECO
         "access_type": "offline",  # so that a token to renew with is given
         "prompt": "consent",
     })
-    show(f"Opening your browser to sign in with Google. If nothing opens, go to:\n  {url}")
+    if paste:
+        show(
+            f"Open this address in a browser on any computer, and agree:\n\n{url}\n\n"
+            f"At the end the browser fails to open a page at {redirect}. That is expected: "
+            "copy the whole address from its address bar."
+        )
+    else:
+        show(f"Opening your browser to sign in with Google. If nothing opens, go to:\n  {url}")
     try:
+        if paste:
+            server.code = _pasted(paste("Paste it here: "), server.state)
         if on_url:
             on_url(url)
-        open_browser(url)
+        if not paste:
+            open_browser(url)
         end = time.time() + wait
         while server.code is None and server.problem is None:
             server.timeout = max(min(end - time.time(), 0.5), 0.01)

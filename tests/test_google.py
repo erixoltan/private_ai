@@ -175,7 +175,74 @@ class GoogleCase(unittest.TestCase):
         return Toolbox(Store(Path(self.tmp.name) / "data"), ui, provider, **kw), ui
 
 
+class ByVoice(GoogleCase):
+    def names(self, box):
+        return {t["function"]["name"] for t in box.tools}
+
+    def test_there_only_when_connected(self):
+        self.assertNotIn("mail_search", self.names(self.box(voice=True)[0]))
+        self.signed_in()
+        names = self.names(self.box(voice=True)[0])
+        self.assertLessEqual({"calendar_events", "mail_search", "mail_read"}, names)
+        self.assertNotIn("run_command", names)
+
+    def test_the_calendar_is_not_asked_about_and_mail_once(self):
+        self.signed_in()
+        box, ui = self.box(["y"], voice=True)
+        box.run("calendar_events", json.dumps({"start": "2026-12-10"}))
+        self.assertEqual(ui.questions, [])
+        for _ in range(2):
+            self.assertFalse(box.run("mail_search", json.dumps({"query": "in:inbox"})).startswith("Error"))
+        self.assertEqual(len(ui.questions), 1)
+        self.assertIn("cloudy", ui.questions[0])
+
+    def test_a_no_to_mail_reads_nothing(self):
+        self.signed_in()
+        box, ui = self.box(["n"], voice=True)
+        self.assertTrue(box.run("mail_search", json.dumps({"query": "in:inbox"})).startswith("Error"))
+        self.assertEqual(FakeGoogle.seen, [])
+
+    def test_a_rule_still_forbids(self):
+        self.signed_in()
+        box, _ = self.box(voice=True)
+        with mock.patch.object(box.policy, "decide", return_value=("deny", mock.Mock(describe=lambda: "deny calendar"))):
+            self.assertIn("forbid", box.run("calendar_events", json.dumps({"start": "2026-12-10"})))
+        self.assertEqual(FakeGoogle.seen, [])
+
+    def test_keeping_something_is_asked_after_reading(self):
+        self.signed_in()
+        box, ui = self.box(["n"], voice=True)
+        box.run("calendar_events", json.dumps({"start": "2026-12-10"}))
+        self.assertTrue(box.run("remember", json.dumps({"fact": "x"})).startswith("Error"))
+        self.assertEqual(box.store.memory(), [])
+
+
 class SignIn(GoogleCase):
+    def test_signing_in_with_a_browser_on_another_computer(self):
+        shown = []
+
+        def paste(prompt):
+            url = next(w for w in shown[0].split() if w.startswith("https://"))
+            query = parse_qs(urlsplit(url).query)
+            return f" {query['redirect_uri'][0]}/?state={query['state'][0]}&code=the-code&scope=x \n"
+
+        self.assertEqual(google.connect(shown.append, self.fail, paste=paste), "erik@example.com")
+        self.assertEqual(FakeGoogle.seen[0][2]["code"], ["the-code"])
+
+    def test_a_pasted_address_from_elsewhere_is_refused(self):
+        for address in ("", "nonsense", "http://127.0.0.1:1/?state=other&code=x", "http://127.0.0.1:1/?error=access_denied"):
+            with self.assertRaises(google.GoogleError):
+                google.connect(lambda t: None, self.fail, paste=lambda prompt: address)
+        self.assertIsNone(google.account())
+
+    def test_the_sign_in_can_be_kept_elsewhere(self):
+        elsewhere = Path(self.tmp.name) / "token.json"
+        with mock.patch.dict("os.environ", {"PRIVATE_AI_GOOGLE_TOKEN": str(elsewhere)}):
+            self.signed_in()
+            self.assertEqual(google.account(), "erik@example.com")
+        self.assertTrue(elsewhere.exists())
+        self.assertIsNone(google.account())
+
     def test_connect_exchanges_the_code_and_keeps_the_token_private(self):
         def browser(url):
             query = parse_qs(urlsplit(url).query)
@@ -291,12 +358,11 @@ class Reading(GoogleCase):
 
 
 class Tools(GoogleCase):
-    def test_tools_are_there_only_when_connected_and_never_by_voice(self):
+    def test_tools_are_there_only_when_connected(self):
         names = {t["function"]["name"] for t in GOOGLE_TOOLS}
         self.assertFalse(names & {t["function"]["name"] for t in self.box()[0].tools})
         self.signed_in()
         self.assertTrue(names <= {t["function"]["name"] for t in self.box()[0].tools})
-        self.assertFalse(names & {t["function"]["name"] for t in self.box(voice=True)[0].tools})
 
     def test_search_asks_and_says_where_it_goes(self):
         self.signed_in()

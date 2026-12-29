@@ -179,8 +179,8 @@ class Workspaces:
             for w in self.list() if w["local_only"]
             for place in (w["folder"], *(i["path"] for i in w["include"] if i["approved"]))
         ]
-        # What was said there, attached or changed is on record in these.
-        return places + [self.root / kept for kept in ("conversations", "attachments", "changes")] if places else []
+        # What was said there, attached, changed or noted is on record in these.
+        return places + [self.root / kept for kept in ("conversations", "attachments", "changes", "memory")] if places else []
 
     @staticmethod
     def readable(workspace: dict) -> list[Path]:

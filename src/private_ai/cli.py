@@ -184,6 +184,9 @@ def main(argv: list[str] | None = None) -> int:
     p_agenda = sub.add_parser("agenda", help="print your schedule: what is overdue, today and the days ahead")
     p_agenda.add_argument("--days", type=int, default=7, help="how many days ahead to show (default: 7)")
     p_agenda.add_argument("--done", metavar="N", help="instead, mark item N as done")
+    p_topics = sub.add_parser("topics", help="list what is kept on the subjects of your life, or print one")
+    p_topics.add_argument("title", nargs="?", help="the topic to print")
+    p_topics.add_argument("--privacy", choices=("any", "local"), help="instead, say which models may see it")
     p_status = sub.add_parser("status", help="how private, safe, available and smart your setup is, and why")
     p_status.add_argument("--provider", help="provider to use (default: default_provider in config, else local ollama)")
     p_status.add_argument("--model", help="model to use (overrides config)")
@@ -218,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
         "google", help="connect your Google account, so the assistant can read (never change) your mail and calendar"
     )
     p_google.add_argument("--disconnect", action="store_true", help="forget the sign-in and ask Google to cancel it")
+    p_google.add_argument(
+        "--paste", action="store_true", help="sign in with a browser on another computer, for a machine without one"
+    )
     p_google.add_argument("--again", action="store_true", help="sign in again, for example with another account")
     p_search = sub.add_parser("search", help="run one web search and print the results (a test of a search service)")
     p_search.add_argument("query")
@@ -283,6 +289,22 @@ def main(argv: list[str] | None = None) -> int:
         except schedule.ScheduleError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
+        return 0
+
+    if args.command == "topics":
+        from private_ai.store import Store
+
+        notes = Store().notes
+        if not args.title:
+            for t in notes.all():
+                print(f"{t.title}{' [local]' if t.local else ''}, {t.fields.get('updated', '')}: {t.summary}")
+            print(f"The files are in {notes.topics}")
+            return 0
+        topic = notes.find(args.title)
+        if not topic:
+            print("error: there is no topic with that title", file=sys.stderr)
+            return 1
+        print(notes.set_privacy(topic.title, args.privacy).path if args.privacy else topic.path.read_text(encoding="utf-8"))
         return 0
 
     if args.command == "approvals":
@@ -411,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Connected: {connected} (mail and calendar, reading only)")
                 print("To sign in again: private-ai google --again. To stop: private-ai google --disconnect")
                 return 0
-            print(f"Connected: {google.connect()} (mail and calendar, reading only)")
+            print(f"Connected: {google.connect(paste=input if args.paste else None)} (mail and calendar, reading only)")
             print("Start private-ai again for the assistant to have it.")
             return 0
         except ProviderError as e:

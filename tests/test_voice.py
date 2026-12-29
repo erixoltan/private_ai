@@ -38,6 +38,28 @@ class SpokenAnswerTest(unittest.TestCase):
                      "yes but first tell me what the weather is like in the north of Spain"):
             self.assertIsNone(spoken_answer(said, SEARCH_CHOICES), said)
 
+    def test_a_yes_in_a_full_sentence(self):
+        for said in (
+            "Yes, I do want you to look at both my email and calendar.",
+            "Yes, I do want you to look in my email and in my calendar and tell me what you are finding that's important",
+            "Yeah sure, go ahead and search for that, I would like to know",
+            "Yes, you can look at all of my mail from the last week",
+        ):
+            self.assertEqual(spoken_answer(said, SEARCH_CHOICES), "y", said)  # never "a"
+        for said in (
+            "Yeah I was thinking about what we said on the garden yesterday",
+            "Yes, I do want you to search, but leave out the part about my health",
+            "Yes, I want you to look at the calendar first and not the mail",
+            "OK so the next thing I want to talk about is the soup",
+            "Yes, please " + "and so on " * 20,
+        ):
+            self.assertIsNone(spoken_answer(said, SEARCH_CHOICES), said)
+
+    def test_a_short_yes_with_a_condition_is_not_a_yes(self):
+        for said in ("Yes, but not the health part", "OK, except the last one", "Sure, search for owls instead"):
+            self.assertIsNone(spoken_answer(said, SEARCH_CHOICES), said)
+        self.assertEqual(spoken_answer("Yes, just this once", SEARCH_CHOICES), "y")
+
     def test_wider_approvals_cannot_be_given_by_voice(self):
         choices = {"y": "once", "s": "session", "p": "project", "g": "always", "n": "no"}
         for said in ("yes always", "yes everywhere", "yes for the whole project"):
@@ -48,6 +70,25 @@ class SpokenAnswerTest(unittest.TestCase):
         self.assertEqual(said, "Allow this web search? red fox diet. It will be sent to Fake (fake.example). Say yes, yes to all, or no.")
         said = spoken_question("Open this?\n  https://example.org/a/long/path?x=1", {"y": "yes", "n": "no"})
         self.assertEqual(said, "Open this? a page on example.org. Say yes or no.")
+
+    def test_a_long_question_is_cut_short_and_says_so(self):
+        topic = " ".join(f"word{n}" for n in range(200))
+        question = f"Start research on this topic?\n  {topic}\nUp to 9 searches will be sent to X (x.example). The queries are written by the model."
+        said = spoken_question(question, {"y": "yes", "n": "no"})
+        self.assertIn("word0 word1", said)
+        self.assertNotIn(f"word{voice.SPOKEN_WORDS} ", said)
+        self.assertIn("Up to 9 searches will be sent to X (x.example).", said)
+        self.assertTrue(said.endswith("and more. Up to 9 searches will be sent to X (x.example). Say yes or no, or details to hear all of it."))
+        said = spoken_question(question, {"y": "yes", "n": "no"}, full=True)
+        self.assertIn("word199", said)
+        self.assertIn("written by the model", said)
+        self.assertTrue(said.endswith("Say yes or no."))
+
+    def test_asking_for_the_details(self):
+        for said in ("Details.", "Yes, the details please", "Read it to me", "read the whole thing"):
+            self.assertTrue(voice.wants_details(said), said)
+        for said in ("Yes.", "No.", "no, skip the details", "tell me about the details of the Peace of Westphalia and why it mattered"):
+            self.assertFalse(voice.wants_details(said), said)
 
 
 class VoiceTest(unittest.TestCase):
@@ -218,6 +259,17 @@ class VoiceTest(unittest.TestCase):
         saved = self.finished(cid)
         self.assertEqual([m["role"] for m in saved["messages"]], ["user", "assistant", "tool", "assistant"])
 
+    def test_what_else_was_said_with_a_yes_reaches_the_model(self):
+        FakeModel.script = [("web_search", {"query": "red fox diet"}), "Voles.", ("web_search", {"query": "owls"}), "Mice."]
+        cid = self.say("what do foxes eat")["conversation"]
+        self.events(cid)
+        said = "Yes, I do want you to search for that and tell me which one matters most"
+        self.events(cid, self.say(said, cid)["from"])
+        self.assertIn(said, self.finished(cid)["messages"][2]["content"])
+        self.events(self.say("and owls?", cid)["conversation"])
+        self.events(cid, self.say("yes", cid)["from"])
+        self.assertNotIn("the user answered", self.finished(cid)["messages"][-2]["content"])
+
     def test_no_refuses_the_search_and_the_reply_goes_on(self):
         FakeModel.script = [("web_search", {"query": "red fox diet"}), "I did not search."]
         cid = self.say("what do foxes eat")["conversation"]
@@ -255,6 +307,23 @@ class VoiceTest(unittest.TestCase):
             ["what do foxes eat", "", "Error: the user did not allow this search.", voice.WITHDRAWN,
              "Actually, what is the capital of France?", "Paris."],
         )
+
+    def test_details_reads_the_whole_question_and_leaves_it_open(self):
+        query = " ".join(f"fox{n}" for n in range(30))
+        FakeModel.script = [("web_search", {"query": query}), "Foxes eat voles."]
+        cid = self.say("what do foxes eat")["conversation"]
+        asked = self.events(cid)[-1]
+        self.assertNotIn("fox29", asked["spoken"])
+        again = self.say("details", cid)
+        self.assertEqual((again["answered"], again["conversation"]), (None, cid))
+        asked = self.events(cid, again["from"])
+        self.assertEqual([e["type"] for e in asked], ["ask"])
+        self.assertIn("fox29", asked[0]["spoken"])
+        self.assertEqual(self.searched, [])
+        answered = self.say("yes", cid)
+        self.assertEqual(answered["answered"], "y")
+        self.assertEqual(self.text(self.events(cid, answered["from"])), "Foxes eat voles.")
+        self.assertEqual(self.searched, [query])
 
     def test_a_question_left_too_long_is_not_answered_by_a_late_yes(self):
         FakeModel.script = [("web_search", {"query": "red fox diet"}), "Yes what?"]

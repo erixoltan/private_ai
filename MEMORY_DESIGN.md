@@ -1,7 +1,17 @@
 # Memory: design
 
-Status: a draft for discussion, written 2026-12-17. Nothing in it is built.
-Sections marked **Open** are waiting for a decision.
+Status: written 2026-12-17. The first part was built on 2026-12-21
+(`memory.py`): episode notes and topics, written up after voice conversations.
+Not built: looking back, open questions being watched, periodic review, the
+search index, search by meaning, a record of files looked at, a limit on top of
+mind (`memory.md` is as it was), and writing up conversations held in the
+terminal or the web page.
+
+Decided 2026-12-21, for the voice server: changes to topics are made without
+waiting for approval, since a list cannot be reviewed on a walk; a new topic may
+go to the cloud model in use (Ollama Cloud) unless it is marked local; the
+folder is beside the program's other data; and that server's memory stands
+alone for now. Sections marked **Open** are otherwise waiting for a decision.
 
 ## The goal
 

@@ -26,6 +26,7 @@ import secrets
 import time
 from pathlib import Path
 
+from private_ai.memory import Memory
 from private_ai.schedule import Schedule
 from private_ai.workspaces import Workspaces
 
@@ -85,6 +86,7 @@ class Store:
         self.capture_key_path = self.root / "capture.key"
         self.memory_path = self.root / "memory.md"
         self.workspaces = Workspaces(self.root)
+        self.notes = Memory(self.root)  # topics, and a note on each conversation
         self.schedule = Schedule(self.root / "schedule.json")
 
     # ---- conversations ----
@@ -151,6 +153,7 @@ class Store:
             attached = []
         path.unlink(missing_ok=True)
         self._changes_path(conversation_id).unlink(missing_ok=True)
+        self.notes.forget_episode(conversation_id)
         # What was attached goes too, unless its message was moved to another conversation.
         used = self._attachments_used() if attached else set()
         for a in attached:
@@ -269,16 +272,22 @@ class Store:
                 continue  # a damaged file should not hide the others
         return sorted(found, key=lambda c: c["updated"], reverse=True)
 
-    def search(self, query: str, exclude_id: str | None = None, limit: int = 8, local: bool = True) -> list[dict]:
-        """Keyword search over what was said in earlier conversations. local: whether a local model
-        will read what is found; if not, projects for local models only are passed over."""
+    def hidden_from(self, provider) -> set[str]:
+        """Conversations this provider may not be shown: those that touched a private topic,
+        and those in projects for local models only."""
+        if provider.is_local:
+            return set()
+        closed = self.workspaces.local_only_ids()
+        return self.notes.hidden_conversations(provider) | {c["id"] for c in self.list() if c.get("workspace") in closed}
+
+    def search(self, query: str, exclude_id: str | None = None, limit: int = 8, hidden: set[str] = frozenset()) -> list[dict]:
+        """Keyword search over what was said in earlier conversations, except the hidden ones."""
         words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
         if not words:
             return []
         hits = []
-        closed = set() if local else self.workspaces.local_only_ids()
         for conv in self.list():
-            if conv["id"] == exclude_id or conv.get("workspace") in closed:
+            if conv["id"] == exclude_id or conv["id"] in hidden:
                 continue
             for m in conv["messages"]:
                 content = m.get("content") or ""

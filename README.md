@@ -396,6 +396,41 @@ can edit it by hand; if it cannot be read afterwards, the assistant says so
 and leaves it alone. It is separate from Google Calendar, which the assistant
 can read but never change: see the next section.
 
+## Topics: what it knows about your life
+
+Besides single facts (`remember`), the assistant keeps a short file on each
+subject that comes up again: your nutrition, a health condition, a book, a plan.
+Each says what is true now, what is still open, and what happened, and every
+line names the conversation it came from.
+
+* **By voice it fills itself.** When a voice conversation has been quiet for 20
+  minutes, a model (the one the voice agent uses) writes a short note on it and
+  updates the topics. Conversations in the terminal and the web page are not
+  written up yet, but they do use the topics.
+* **It is used when the subject comes up.** Every conversation but a coding task is
+  given the titles and summaries, and a topic in full once a message touches it.
+* **Nothing is lost.** A fact that is replaced moves to "What happened". What
+  the assistant said, and you did not, is marked as not confirmed.
+* **You can correct it**, in conversation ("that's wrong, I stopped the
+  muesli") or in the files, which are plain text.
+* **Private topics.** "Keep my therapy topic on this computer" marks it local:
+  a cloud model is then shown neither the topic, nor its title, nor the
+  conversations that touched it. What was said before that has already been sent.
+* **Private projects.** Conversations in a project for local models only are
+  not written up, because topics are shown to every model. A note made before
+  the project was private is kept from cloud models.
+* What other people wrote does not become a memory. After mail or a captured
+  page is read, and in an answer about the calendar, only what you said yourself
+  is used.
+
+    private-ai topics                          # what there is
+    private-ai topics nutrition                # print one
+    private-ai topics therapy --privacy local  # only for models on this computer
+
+The files are in `~/.local/share/private_ai/memory/`: `topics/` and
+`episodes/` (the notes). The design, and what is still to come, is in
+[MEMORY_DESIGN.md](MEMORY_DESIGN.md).
+
 ## Gmail and Google Calendar
 
 The assistant can read your Gmail and your Google Calendar. It cannot send,
@@ -441,7 +476,13 @@ What to know:
   ticked in Google Calendar, with times in this machine's time zone.
 * The sign-in is kept in `~/.config/private_ai/google_token.json`, in the
   folder the assistant's own file tools and commands cannot reach.
-* A voice conversation has neither.
+* **By voice**, the calendar is read without asking, and mail after one yes in
+  each conversation. A rule in `approvals.toml` with `ask` or `deny` is stricter.
+  Each search of the web, and each thing kept or put on the schedule, is still
+  asked about once either has been read.
+* **On a machine without a browser**, `private-ai google --paste` signs in with the
+  browser of another computer. A service that may not write to its config folder
+  can keep the sign-in elsewhere: `PRIVATE_AI_GOOGLE_TOKEN=/path/to/file`.
 * Connecting or disconnecting in the web page takes effect at once, in
   conversations already open too. After `private-ai google` in a terminal,
   a server that is already running needs restarting (`private-ai app --restart`).
@@ -991,10 +1032,12 @@ protocol is described at the top of `voice.py`.
   because an approval given by ear cannot show you what you are approving.
 * **Questions are asked aloud.** A search query or a research topic is read
   to you before it is sent, and what you say next is the answer. Only a plain
-  yes or no counts, within five minutes. "Yes to all" covers later searches
+  yes or no counts, within five minutes; a full sentence does too, if it plainly
+  says to go ahead ("yes, I do want you to look at my mail"). "Yes to all" covers later searches
   in that conversation, where the question offers it. Wider approvals cannot
-  be given by voice. Anything else you say withdraws the question and is
-  taken as a new message.
+  be given by voice. A long topic is read only as far as its first words; say
+  "details" to hear all of it. Anything else you say withdraws the question
+  and is taken as a new message.
 * **Research comes back by itself.** It runs in the background, and the
   model is told when the report is ready: with your next message, whichever
   conversation that is in, or at once if the front end asks.

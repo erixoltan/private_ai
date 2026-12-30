@@ -137,7 +137,7 @@ connection that keeps nothing, and one that can use Claude Fable:
     type = "bedrock"
     api_key = "..."                     # leave out to use the provider's usual key
     region = "us-east-2"
-    endpoint = "runtime"                # Claude Fable 5.2 and GLM 5.3 or later need this one
+    endpoint = "runtime"                # most Claude models, and GLM 5.3 or later, need this one
     retention = "none"                  # the most data retention you accept
     model = "us.anthropic.claude-opus-5-5"
 
@@ -152,6 +152,9 @@ connection that keeps nothing, and one that can use Claude Fable:
 Put these after the top-level lines, at the end of the file. A connection with a
 key of its own never uses another one. Before a conversation moves from one
 connection to another you are asked, as with any change of cloud provider.
+
+`model` is only what a connection starts with. `--model`, `/model` and the list in
+the web page switch to any other model the same connection offers.
 
 ### Data retention on Amazon Bedrock
 

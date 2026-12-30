@@ -23,6 +23,7 @@ context window be set: see context_window.
 from __future__ import annotations
 
 import contextlib
+import functools
 import http.client
 import json
 import re
@@ -133,6 +134,55 @@ def bedrock_model_ids(foundation: dict, profiles: dict) -> list[str]:
         if not name.startswith("global.") and runs & text_models:
             ids.append(name)
     return ids
+
+
+# Which models Bedrock offers, and under what names, differs by Region and by
+# endpoint, but its errors say only that the model does not exist.
+
+
+def _bedrock_hint(provider: Provider, model: str, error: str) -> str:
+    """What to change in the config file when Bedrock does not know a model by
+    this name here; empty for any other error. Asks AWS for the right name."""
+    endpoint, region = bedrock_target(provider.base_url) or (None, None)
+    unknown = endpoint == "mantle" and "HTTP 404" in error
+    needs_profile = endpoint == "runtime" and "HTTP 400" in error and "on-demand throughput" in error
+    if not (unknown or needs_profile):
+        return ""
+    plain = re.sub(r"^[a-z-]+\.(?=[a-z]+\.)", "", model)  # us.anthropic.claude-... -> anthropic.claude-...
+    try:
+        offered = _bedrock_models(provider, f"https://bedrock.{region}.amazonaws.com", 10)
+    except ProviderError:
+        names = None
+    else:
+        names = [m for m in offered if m == plain or m.endswith("." + plain)]
+    where = f"[providers.{provider.name}] in your config file"
+    setting = 'endpoint = "runtime" and ' if unknown else ""
+    if names:
+        others = f" (or {', '.join(names[1:])})" if names[1:] else ""
+        return f'In {region} this model is on the "runtime" endpoint: set {setting}model = "{names[0]}"{others} under {where}.'
+    if names is None:
+        change = 'endpoint = "runtime"' if unknown else f'a model name with a geography in front, such as "us.{plain}",'
+        return f"Bedrock offers different models in each Region and on each endpoint. Try {change} under {where}."
+    return (
+        f'The "runtime" endpoint in {region} does not list this model either, except possibly as "global.{plain}", which '
+        f"may process a request in any Region in the world. Try another region under {where}."
+    )
+
+
+def _with_bedrock_hint(send):
+    """Add _bedrock_hint to the errors of a function that sends a conversation."""
+
+    @functools.wraps(send)
+    def wrapped(provider: Provider, messages: list[dict], model: str | None = None, *args, **kwargs):
+        try:
+            return send(provider, messages, model, *args, **kwargs)
+        except ProviderError as e:
+            hint = _bedrock_hint(provider, model or provider.model or "", str(e))
+            if not hint:
+                raise
+            raise ProviderError(f"{e}\n{hint}") from None
+
+    return wrapped
 
 
 def relayed_models(provider: Provider, timeout: float = 30) -> dict[str, str]:
@@ -637,6 +687,7 @@ def _ollama_stream(provider: Provider, body: dict, window: int, timeout: float, 
         return _ollama_message((json.loads(line) for line in lines if line), window, on_text, on_thinking, on_call)
 
 
+@_with_bedrock_hint
 def chat(
     provider: Provider,
     messages: list[dict],
@@ -684,6 +735,7 @@ def _cut(resp) -> None:
         pass  # already over
 
 
+@_with_bedrock_hint
 def chat_stream(
     provider: Provider,
     messages: list[dict],

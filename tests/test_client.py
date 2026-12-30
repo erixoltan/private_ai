@@ -412,6 +412,60 @@ class AnthropicTest(unittest.TestCase):
         self.assertEqual(reply["tool_calls"], [{"id": "t1", "type": "function", "function": {"name": "read", "arguments": '{"path": "a"}'}}])
 
 
+class BedrockHintTest(unittest.TestCase):
+    MANTLE = "https://bedrock-mantle.us-east-2.api.aws/v1"
+    RUNTIME = "https://bedrock-runtime.us-east-2.amazonaws.com/openai/v1"
+    OPUS = "anthropic.claude-opus-5-5"
+    MISSING = ProviderError("HTTP 404 from x: The model does not exist")
+    PROFILE = ProviderError("HTTP 400 from x: on-demand throughput isn\u2019t supported")
+
+    def fail(self, url, error, offered, model=OPUS, stream=False):
+        """The message shown when sending fails with this error; offered is what AWS then lists, or an error."""
+        from unittest import mock
+
+        from private_ai import client
+
+        def opened(*args, **kwargs):
+            raise error
+
+        listing = {"side_effect": offered} if isinstance(offered, Exception) else {"return_value": offered}
+        provider = Provider(name="work", base_url=url, api_key="k", model=model, type="bedrock")
+        send = client.chat_stream if stream else client.chat
+        with mock.patch("private_ai.client._open", opened), mock.patch("private_ai.client._bedrock_models", **listing) as self.listed:
+            with self.assertRaises(ProviderError) as caught:
+                send(provider, [{"role": "user", "content": "hi"}])
+        self.assertIn(str(error), str(caught.exception))  # what AWS said is never lost
+        return str(caught.exception)
+
+    def test_a_model_only_on_runtime(self):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                said = self.fail(self.MANTLE, self.MISSING, ["zai.glm-5", "us." + self.OPUS], stream=stream)
+                self.assertIn('set endpoint = "runtime" and model = "us.anthropic.claude-opus-5-5" under [providers.work]', said)
+
+    def test_the_name_for_the_region_itself_comes_first(self):
+        said = self.fail(self.MANTLE, self.MISSING, [self.OPUS, "eu." + self.OPUS], model="us." + self.OPUS)
+        self.assertIn(f'model = "{self.OPUS}" (or eu.{self.OPUS})', said)
+
+    def test_a_model_that_needs_a_profile(self):
+        said = self.fail(self.RUNTIME, self.PROFILE, ["us." + self.OPUS])
+        self.assertIn('set model = "us.anthropic.claude-opus-5-5"', said)
+        self.assertNotIn("endpoint =", said)
+
+    def test_a_model_not_offered_in_the_region(self):
+        self.assertIn("Try another region", self.fail(self.MANTLE, self.MISSING, ["zai.glm-5"]))
+
+    def test_the_list_cannot_be_read(self):
+        self.assertIn('Try endpoint = "runtime"', self.fail(self.MANTLE, self.MISSING, ProviderError("HTTP 403")))
+        self.assertIn(f'"us.{self.OPUS}"', self.fail(self.RUNTIME, self.PROFILE, ProviderError("HTTP 403")))
+
+    def test_other_errors_are_left_alone(self):
+        for url, error in ((self.MANTLE, "HTTP 403 from x"), (self.RUNTIME, "HTTP 400 from x: bad"), ("https://api.example/v1", "HTTP 404 from x")):
+            with self.subTest(url=url, error=error):
+                self.assertEqual(self.fail(url, ProviderError(error), []), error)
+                self.listed.assert_not_called()
+
+
 class FakeOllama(BaseHTTPRequestHandler):
     """An Ollama server, as far as this program speaks to one."""
 
